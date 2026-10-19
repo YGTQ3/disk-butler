@@ -178,6 +178,23 @@ const RULES: &[Rule] = &[
         description: "Node.js 包管理器的下载缓存，可用 npm cache clean --force 安全清理。",
         safety: Safety::Safe,
     },
+    // 部分环境把 npm 缓存目录配在 %APPDATA%\npm-cache（_cacache），与“全局包”不同，可安全清理。
+    // 必须排在 `appdata/roaming/npm`（全局包）之前，否则会被其子串抢先命中误判为 Caution。
+    Rule {
+        needle: "appdata/roaming/npm-cache",
+        category: Category::Cache,
+        friendly_name: "npm 缓存",
+        description: "Node.js 包管理器的下载缓存（位于 Roaming），可用 npm cache clean --force 安全清理。",
+        safety: Safety::Safe,
+    },
+    // Flutter/Dart 包缓存：pub get 自动重拉，与 npm/pip/maven 同型。排在 `appdata/local` 泛化规则之前。
+    Rule {
+        needle: "pub/cache",
+        category: Category::Cache,
+        friendly_name: "Flutter/Dart 包缓存 (Pub Cache)",
+        description: "Flutter/Dart 项目下载的依赖包缓存，可安全清理，下次 pub get 会自动重新下载。",
+        safety: Safety::Safe,
+    },
     Rule {
         needle: "appdata/roaming/npm",
         category: Category::Software,
@@ -1182,6 +1199,23 @@ mod tests {
     fn npm_cache_is_safe() {
         assert_cat(r"C:\Users\l3268\AppData\Local\npm-cache", Category::Cache);
         assert_eq!(classify(r"C:\Users\l3268\AppData\Local\npm-cache").safety, Safety::Safe);
+    }
+
+    #[test]
+    fn roaming_npm_cache_is_cache_not_global_package() {
+        // %APPDATA%\npm-cache（_cacache）是缓存，须归 Cache/Safe，
+        // 不能被更泛的 `appdata/roaming/npm`（全局包/Software/Caution）子串抢先命中。
+        let hit = classify(r"C:\Users\x\AppData\Roaming\npm-cache\_cacache");
+        assert_eq!(hit.category, Category::Cache);
+        assert_eq!(hit.safety, Safety::Safe);
+    }
+
+    #[test]
+    fn pub_cache_is_safe() {
+        // Flutter/Dart 包缓存：pub get 自动重拉，归 Cache/Safe，不被泛 appdata/local 规则抢先。
+        let hit = classify(r"C:\Users\x\AppData\Local\Pub\Cache");
+        assert_eq!(hit.category, Category::Cache);
+        assert_eq!(hit.safety, Safety::Safe);
     }
 
     #[test]

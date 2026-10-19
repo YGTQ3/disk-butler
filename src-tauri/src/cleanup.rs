@@ -292,7 +292,18 @@ fn candidates() -> Vec<Candidate> {
             description: "Node.js 包管理器下载的安装包缓存。",
             impact: "没有影响。以后安装依赖时会按需重新下载。",
             safety: "safe",
-            paths: vec![local.join("npm-cache")],
+            // 默认在 LOCALAPPDATA；部分环境把缓存目录配在 %APPDATA%\npm-cache（_cacache）。
+            // 三样本佐证：0813-2120 首见 roaming _cacache / 0821-0905 14.5M / 1006-1648 1039M。
+            paths: {
+                let mut v = vec![local.join("npm-cache")];
+                if let Some(r) = &roaming {
+                    let rc = r.join("npm-cache");
+                    if rc.exists() {
+                        v.push(rc);
+                    }
+                }
+                v
+            },
         });
         out.push(Candidate {
             id: "pip-cache",
@@ -301,6 +312,17 @@ fn candidates() -> Vec<Candidate> {
             impact: "没有影响。以后安装依赖时会按需重新下载。",
             safety: "safe",
             paths: vec![local.join("pip").join("cache")],
+        });
+
+        // Flutter/Dart 包缓存（Pub Cache）：`flutter pub get`/`dart pub get` 会自动重新拉取，
+        // 与 npm/pip/maven/cargo 同型包缓存。双样本佐证：0824-0011 270M / 1006-1648 675M。
+        out.push(Candidate {
+            id: "pub-cache",
+            name: "Flutter/Dart 包缓存",
+            description: "Flutter/Dart 项目下载的依赖包缓存（你的代码和项目不在这里）。",
+            impact: "没有影响。下次运行 flutter pub get 时会自动重新下载。",
+            safety: "safe",
+            paths: vec![local.join("Pub").join("Cache")],
         });
 
         // 各软件更新包残留：LOCALAPPDATA 下 *-updater 目录
