@@ -293,6 +293,16 @@ const RULES: &[Rule] = &[
         description: "Linux 子系统的虚拟磁盘，内含你的 Linux 环境和文件。请用 wsl 命令管理，不要直接删文件。",
         safety: Safety::Caution,
     },
+    // uv 托管的 Python 解释器（`uv python install` 下载到 %APPDATA%\uv\python）——
+    // 这是运行时不是缓存，删了会导致依赖它的虚拟环境失效，需 uv 重新下载。
+    // 必须排在 `appdata/local/uv`（缓存/Safe）之前，否则 local 下的 uv\python 会被抢先归为可清。
+    Rule {
+        needle: "uv/python",
+        category: Category::Software,
+        friendly_name: "uv 托管的 Python 解释器",
+        description: "uv 自动下载的 Python 运行环境（cpython），供虚拟环境使用。不是缓存，不建议当垃圾清理；删后依赖它的 venv 会失效，需 `uv python install` 重新下载。",
+        safety: Safety::Caution,
+    },
     Rule {
         needle: "appdata/local/uv",
         category: Category::Cache,
@@ -1216,6 +1226,19 @@ mod tests {
         let hit = classify(r"C:\Users\x\AppData\Local\Pub\Cache");
         assert_eq!(hit.category, Category::Cache);
         assert_eq!(hit.safety, Safety::Safe);
+    }
+
+    #[test]
+    fn uv_managed_python_is_caution_not_cache() {
+        // 本机实验确认：%APPDATA%\uv\python 是 uv 托管的 CPython 解释器（运行时），
+        // 必须归 Caution 不能被当成可清缓存（区别于 local 下的 uv\cache）。
+        let py = classify(r"C:\Users\x\AppData\Roaming\uv\python");
+        assert_eq!(py.category, Category::Software);
+        assert_eq!(py.safety, Safety::Caution);
+        // 而 local 下的 uv\cache 仍应是可清 Cache/Safe（uv/python 规则不应误抢）。
+        let cache = classify(r"C:\Users\x\AppData\Local\uv\cache");
+        assert_eq!(cache.category, Category::Cache);
+        assert_eq!(cache.safety, Safety::Safe);
     }
 
     #[test]
