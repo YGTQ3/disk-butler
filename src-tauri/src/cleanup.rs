@@ -455,16 +455,22 @@ fn candidates() -> Vec<Candidate> {
             });
         }
 
-        // 钉钉网页缓存：仅 Chromium 缓存目录（目录名带版本号如 DingTalk_133），不碰消息与文件
+        // 钉钉网页缓存：只点名 Chromium 网页缓存子目录（目录名带版本号如 DingTalk_133/108），不碰消息与文件。
+        // 本机实证两种布局：新版在 `DingTalk_xxx\Default\` 下，旧版（如 DingTalk_108）直接平铺在顶层；
+        // 旧版顶层与 Network(Cookie)/Local Storage/IndexedDB/databases/Session Storage 同层混存，
+        // 故只能按名白名单点名网页缓存子目录，绝不能用“顶层所有子目录”的宽匹。
         let mut dd: Vec<PathBuf> = Vec::new();
         if let Ok(read) = std::fs::read_dir(local) {
             for e in read.flatten() {
                 let n = e.file_name().to_string_lossy().to_lowercase();
                 if n.starts_with("dingtalk") && e.path().is_dir() {
-                    for sub in ["Cache", "Code Cache", "GPUCache"] {
-                        let p = e.path().join("Default").join(sub);
-                        if p.exists() {
-                            dd.push(p);
+                    // 新版在 Default\ 下、旧版平铺顶层：两处都只取下列标准网页缓存子目录。
+                    for base in [e.path(), e.path().join("Default")] {
+                        for sub in ["Cache", "Code Cache", "GPUCache", "DawnCache", "ShaderCache"] {
+                            let p = base.join(sub);
+                            if p.is_dir() {
+                                dd.push(p);
+                            }
                         }
                     }
                 }
