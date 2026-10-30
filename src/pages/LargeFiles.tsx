@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { FolderOpen, HardDrive, Info, Loader2, RotateCcw, Search } from "lucide-react";
-import { formatBytes, openInExplorer } from "../types";
+import { formatAgo, formatBytes, openInExplorer, type SpaceCache } from "../types";
 
 interface LargeFile {
   name: string;
@@ -52,8 +52,24 @@ export default function LargeFiles({ embedded = false }: { embedded?: boolean })
   const [scan, setScan] = useState<LargeFilesScan | null>(null);
   const [progress, setProgress] = useState<LargeFilesProgress | null>(null);
   const [error, setError] = useState("");
+  const [scannedAt, setScannedAt] = useState<number | null>(null);
   const [driveFilter, setDriveFilter] = useState("all");
   const [kindFilter, setKindFilter] = useState("all");
+
+  useEffect(() => {
+    let alive = true;
+    invoke<SpaceCache<LargeFilesScan> | null>("load_large_files_cache")
+      .then((c) => {
+        if (!alive || !c) return;
+        setScan(c.data);
+        setScannedAt(c.scannedAt);
+        setPhase("done");
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   useEffect(() => {
     const un = listen<LargeFilesProgress>("large-files-progress", (e) => {
@@ -72,6 +88,7 @@ export default function LargeFiles({ embedded = false }: { embedded?: boolean })
     try {
       const r = await invoke<LargeFilesScan>("scan_large_files");
       setScan(r);
+      setScannedAt(Math.floor(Date.now() / 1000));
       setPhase("done");
     } catch (e) {
       setError(String(e));
@@ -152,6 +169,7 @@ export default function LargeFiles({ embedded = false }: { embedded?: boolean })
                 </div>
                 <div className="mt-1 text-xs text-[var(--color-text-secondary)]">
                   下面列出最大的 {scan.entries.length} 个
+                  {scannedAt ? ` · 扫描于 ${formatAgo(scannedAt)}` : ""}
                 </div>
               </div>
             ) : (

@@ -13,6 +13,7 @@ mod memory;
 pub mod mft_scan;
 mod models;
 pub mod scan;
+mod space_cache;
 mod startup;
 mod stats;
 pub mod svc;
@@ -31,20 +32,41 @@ fn get_drives() -> Vec<DriveInfo> {
     scan::list_drives()
 }
 
-/// 空间洞察：只读盘点本地大模型文件（不删除）。
+/// 空间洞察：只读盘点本地大模型文件（不删除）；结果落缓存供下次启动秒开。
 #[tauri::command]
-async fn scan_models() -> Result<models::ModelScan, String> {
-    tauri::async_runtime::spawn_blocking(models::scan_models)
+async fn scan_models(app: tauri::AppHandle) -> Result<models::ModelScan, String> {
+    let scan = tauri::async_runtime::spawn_blocking(models::scan_models)
         .await
-        .map_err(|e| format!("盘点模型失败：{}", e))
+        .map_err(|e| format!("盘点模型失败：{}", e))?;
+    space_cache::save(&app, "models", &scan);
+    Ok(scan)
 }
 
-/// 空间洞察：只读扫描各盘大文件（不删除）。
+/// 空间洞察：只读扫描各盘大文件（不删除）；结果落缓存供下次启动秒开。
 #[tauri::command]
 async fn scan_large_files(app: tauri::AppHandle) -> Result<large_files::LargeFilesScan, String> {
-    tauri::async_runtime::spawn_blocking(move || large_files::scan_large_files(Some(&app)))
-        .await
-        .map_err(|e| format!("扫描大文件失败：{}", e))
+    let scan_app = app.clone();
+    let scan = tauri::async_runtime::spawn_blocking(move || {
+        large_files::scan_large_files(Some(&scan_app))
+    })
+    .await
+    .map_err(|e| format!("扫描大文件失败：{}", e))?;
+    space_cache::save(&app, "large-files", &scan);
+    Ok(scan)
+}
+
+/// 读取模型管理上次扫描缓存（无则 None）。
+#[tauri::command]
+fn load_models_cache(app: tauri::AppHandle) -> Option<space_cache::SpaceCache<models::ModelScan>> {
+    space_cache::load(&app, "models")
+}
+
+/// 读取大文件上次扫描缓存（无则 None）。
+#[tauri::command]
+fn load_large_files_cache(
+    app: tauri::AppHandle,
+) -> Option<space_cache::SpaceCache<large_files::LargeFilesScan>> {
+    space_cache::load(&app, "large-files")
 }
 
 /// 扫描指定根目录（如 "C:\\"），后台线程执行并推送进度事件，完成后自动写入本地缓存。
@@ -353,6 +375,8 @@ pub fn run() {
         get_drives,
         scan_models,
         scan_large_files,
+        load_models_cache,
+        load_large_files_cache,
         scan_drive,
         scan_dir,
         load_scan_cache,
@@ -389,6 +413,8 @@ pub fn run() {
         get_drives,
         scan_models,
         scan_large_files,
+        load_models_cache,
+        load_large_files_cache,
         scan_drive,
         scan_dir,
         load_scan_cache,

@@ -1,7 +1,7 @@
 //! 大文件盘点（只读）：全盘枚举用户数据区的大文件，按大小排序，交用户自己决定。
 //! 不删除、不上传；只读元数据。系统目录、已装软件目录与应用数据目录不纳入。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::{Instant, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
@@ -11,7 +11,7 @@ const MIN_SIZE: u64 = 500 * 1024 * 1024; // 500MB
 /// 最多返回多少条（按大小取前 N）。
 const TOP_N: usize = 200;
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LargeFile {
     pub name: String,
@@ -25,7 +25,7 @@ pub struct LargeFile {
     pub kind: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LargeFilesScan {
     pub entries: Vec<LargeFile>,

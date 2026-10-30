@@ -2,10 +2,10 @@
 //! 只读枚举已知的本地模型存放目录，报告 来源/文件名/大小/完整路径；从不删除任何东西。
 //! 设计范式同"安装包残留检测"：帮用户看清，不替用户删。
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelEntry {
     /// 来源应用，如 "LM Studio" / "Ollama" / "HuggingFace"
@@ -17,7 +17,7 @@ pub struct ModelEntry {
     pub size: u64,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelScan {
     pub entries: Vec<ModelEntry>,

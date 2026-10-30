@@ -198,6 +198,13 @@ export interface ScanCache {
   tree: TreeNode;
 }
 
+/** 空间视图（模型管理 / 大文件）上次扫描结果的本地缓存。 */
+export interface SpaceCache<T> {
+  version: number;
+  scannedAt: number;
+  data: T;
+}
+
 /** 分类 -> 设计令牌色（与 tokens.css / DESIGN.md 一致） */
 export const CATEGORY_COLOR: Record<Category, string> = {
   system: "var(--color-cat-system)",

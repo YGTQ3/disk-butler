@@ -1,7 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Boxes, Loader2, FolderOpen, Search, RotateCcw } from "lucide-react";
-import { formatBytes, openInExplorer } from "../types";
+import { formatAgo, formatBytes, openInExplorer, type SpaceCache } from "../types";
 
 interface ModelEntry {
   source: string;
@@ -29,6 +29,22 @@ export default function ModelManager() {
   const [phase, setPhase] = useState<Phase>("idle");
   const [scan, setScan] = useState<ModelScan | null>(null);
   const [error, setError] = useState("");
+  const [scannedAt, setScannedAt] = useState<number | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    invoke<SpaceCache<ModelScan> | null>("load_models_cache")
+      .then((c) => {
+        if (!alive || !c) return;
+        setScan(c.data);
+        setScannedAt(c.scannedAt);
+        setPhase("done");
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   async function start() {
     setPhase("scanning");
@@ -37,6 +53,7 @@ export default function ModelManager() {
     try {
       const r = await invoke<ModelScan>("scan_models");
       setScan(r);
+      setScannedAt(Math.floor(Date.now() / 1000));
       setPhase("done");
     } catch (e) {
       setError(String(e));
@@ -58,6 +75,7 @@ export default function ModelManager() {
       <div className="mx-8 mt-2 flex items-center gap-4 rounded-2xl bg-[var(--color-surface)] p-5 shadow-[var(--shadow-card)]">
         <div className="min-w-0 flex-1">
           {scan ? (
+            <div>
             <div className="flex items-center gap-6">
               <div>
                 <div className="text-xs text-[var(--color-text-secondary)]">本地模型文件</div>
@@ -72,6 +90,10 @@ export default function ModelManager() {
                   {formatBytes(scan.totalSize)}
                 </div>
               </div>
+            </div>
+            <div className="mt-1 text-xs text-[var(--color-text-secondary)]">
+              {scannedAt ? `盘点于 ${formatAgo(scannedAt)}` : ""}
+            </div>
             </div>
           ) : (
             <div className="text-sm text-[var(--color-text-secondary)]">
