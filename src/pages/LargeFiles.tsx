@@ -47,7 +47,7 @@ function formatDate(unix: number): string {
   return new Date(unix * 1000).toLocaleDateString("zh-CN");
 }
 
-export default function LargeFiles() {
+export default function LargeFiles({ embedded = false }: { embedded?: boolean }) {
   const [phase, setPhase] = useState<Phase>("idle");
   const [scan, setScan] = useState<LargeFilesScan | null>(null);
   const [progress, setProgress] = useState<LargeFilesProgress | null>(null);
@@ -99,12 +99,14 @@ export default function LargeFiles() {
 
   return (
     <div className="flex h-full flex-col">
-      <header className="px-8 pt-6 pb-2">
-        <h1 className="text-xl font-semibold">大文件</h1>
-        <p className="mt-0.5 text-sm text-[var(--color-text-secondary)]">
-          盘点各盘最大的文件（≥500MB），看看空间都被什么占了——只读、不删除，删不删你自己定
-        </p>
-      </header>
+      {!embedded && (
+        <header className="px-8 pt-6 pb-2">
+          <h1 className="text-xl font-semibold">大文件</h1>
+          <p className="mt-0.5 text-sm text-[var(--color-text-secondary)]">
+            盘点各盘最大的文件（≥500MB），看看空间都被什么占了——只读、不删除，删不删你自己定
+          </p>
+        </header>
+      )}
 
       <div className="mx-8 mt-2 rounded-2xl bg-[var(--color-surface)] p-5 shadow-[var(--shadow-card)]">
         <div className="flex items-center gap-4">
@@ -145,9 +147,7 @@ export default function LargeFiles() {
         {scan && (
           <div className="mt-3 flex items-center gap-2 border-t border-[var(--color-line)] pt-3 text-xs text-[var(--color-text-secondary)]">
             <Info size={14} className="shrink-0" />
-            <span>
-              已排除：{scan.excluded.join(" / ")}（可打开位置自行查看）
-            </span>
+            <span>扫描完成：共遍历 {scan.scannedFiles.toLocaleString()} 个文件</span>
           </div>
         )}
       </div>
@@ -223,6 +223,12 @@ export default function LargeFiles() {
               </select>
               <span className="text-xs text-[var(--color-text-secondary)]">
                 当前显示 {entries.length} 个
+              </span>
+            </div>
+            <div className="mb-3 flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
+              <Info size={13} className="shrink-0" />
+              <span>
+                已排除系统、程序与应用数据目录（{scan.excluded.slice(0, 4).join(" / ")} 等）；列出最大的 {scan.entries.length} 个
               </span>
             </div>
 

@@ -48,7 +48,7 @@ export default function ModelManager() {
     <div className="flex h-full flex-col">
       {/* 顶部标题 */}
       <header className="px-8 pt-6 pb-2">
-        <h1 className="text-xl font-semibold">模型管家</h1>
+        <h1 className="text-xl font-semibold">模型管理</h1>
         <p className="mt-0.5 text-sm text-[var(--color-text-secondary)]">
           盘点本地大模型文件（LM Studio / Ollama / HuggingFace 等），看清它们占了多少空间——只检测、不删除，删不删你自己定
         </p>

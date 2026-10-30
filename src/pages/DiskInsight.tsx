@@ -13,9 +13,11 @@ type Phase = "idle" | "scanning" | "done";
 interface Props {
   /** 页面当前是否可见（保持挂载方案下，重新可见时需重测 TreeMap 尺寸） */
   active?: boolean;
+  /** 作为磁盘透视页内的「目录视图」标签时隐藏自身标题，由外层统一出标题 */
+  embedded?: boolean;
 }
 
-export default function DiskInsight({ active = true }: Props) {
+export default function DiskInsight({ active = true, embedded = false }: Props) {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [selected, setSelected] = useState<string>("");
   const [phase, setPhase] = useState<Phase>("idle");
@@ -214,12 +216,14 @@ export default function DiskInsight({ active = true }: Props) {
   return (
     <div className="flex h-full flex-col">
       {/* 顶部标题 */}
-      <header className="px-8 pt-6 pb-2">
-        <h1 className="text-xl font-semibold">磁盘透视</h1>
-        <p className="mt-0.5 text-sm text-[var(--color-text-secondary)]">
-          看清每一寸空间被谁占用，点击方块可以层层深入
-        </p>
-      </header>
+      {!embedded && (
+        <header className="px-8 pt-6 pb-2">
+          <h1 className="text-xl font-semibold">磁盘透视</h1>
+          <p className="mt-0.5 text-sm text-[var(--color-text-secondary)]">
+            看清每一寸空间被谁占用，点击方块可以层层深入
+          </p>
+        </header>
+      )}
 
       {/* 控制条 */}
       <div className="mx-8 mt-2 rounded-2xl bg-[var(--color-surface)] p-5 shadow-[var(--shadow-card)]">
