@@ -68,6 +68,14 @@ fn skip_dir_name(name: &str) -> bool {
     )
 }
 
+/// 盘根的系统页面/休眠文件：用户不能删，不应出现在资产列表里误导决策。
+fn is_system_file(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "pagefile.sys" | "hiberfil.sys" | "swapfile.sys" | "dumpstack.log.tmp"
+    )
+}
+
 fn kind_of(ext: &str) -> &'static str {
     match ext {
         "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "ts" | "m2ts"
@@ -130,6 +138,9 @@ pub fn scan_large_files(app: Option<&AppHandle>) -> LargeFilesScan {
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
+            if is_system_file(&name) {
+                continue;
+            }
             let ext = path
                 .extension()
                 .map(|x| x.to_string_lossy().to_lowercase())
