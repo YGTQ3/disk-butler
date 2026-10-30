@@ -110,23 +110,54 @@ export default function LargeFiles({ embedded = false }: { embedded?: boolean })
 
       <div className="mx-8 mt-2 rounded-2xl bg-[var(--color-surface)] p-5 shadow-[var(--shadow-card)]">
         <div className="flex items-center gap-4">
-          <div className="min-w-0 flex-1 text-sm text-[var(--color-text-secondary)]">
+          <div className="min-w-0 flex-1">
             {phase === "scanning" && progress ? (
               <div className="space-y-1">
-                <div>
-                  正在扫描 {progress.drive}: · 已遍历 {progress.filesScanned.toLocaleString()} 个文件
+                <div className="text-sm text-[var(--color-text-secondary)]">
+                  正在扫描{" "}
+                  <span className="font-semibold text-[var(--color-text-main)]">
+                    {progress.drive}:
+                  </span>
+                  {" · "}已遍历{" "}
+                  <span className="font-bold text-[var(--color-primary-dark)] tabular-nums">
+                    {progress.filesScanned.toLocaleString()}
+                  </span>{" "}
+                  个文件
                 </div>
                 <div
-                  className="truncate text-xs opacity-70"
+                  className="truncate text-xs text-[var(--color-text-secondary)] opacity-70"
                   title={progress.currentPath}
                 >
                   {progress.currentPath}
                 </div>
               </div>
             ) : scan ? (
-              `发现 ${scan.matchedCount} 个 ≥500MB 的文件，合计 ${formatBytes(scan.totalSize)}；下面列出最大的 ${scan.entries.length} 个`
+              <div>
+                <div className="flex items-center gap-6">
+                  <div>
+                    <div className="text-xs text-[var(--color-text-secondary)]">
+                      ≥500MB 的文件
+                    </div>
+                    <div className="mt-0.5 text-2xl font-bold text-[var(--color-primary-dark)] tabular-nums">
+                      {scan.matchedCount} 个
+                    </div>
+                  </div>
+                  <div className="h-9 w-px bg-[var(--color-line)]" />
+                  <div>
+                    <div className="text-xs text-[var(--color-text-secondary)]">合计占用</div>
+                    <div className="mt-0.5 text-2xl font-bold text-[var(--color-primary-dark)] tabular-nums">
+                      {formatBytes(scan.totalSize)}
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                  下面列出最大的 {scan.entries.length} 个
+                </div>
+              </div>
             ) : (
-              "扫描所有盘符（已排除系统目录、程序目录与应用数据目录）；首次全盘扫描可能需要 1~3 分钟"
+              <div className="text-sm text-[var(--color-text-secondary)]">
+                扫描所有盘符（已排除系统目录、程序目录与应用数据目录）；首次全盘扫描可能需要 1~3 分钟
+              </div>
             )}
           </div>
           <button

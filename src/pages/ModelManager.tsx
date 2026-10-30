@@ -56,10 +56,28 @@ export default function ModelManager() {
 
       {/* 控制条 */}
       <div className="mx-8 mt-2 flex items-center gap-4 rounded-2xl bg-[var(--color-surface)] p-5 shadow-[var(--shadow-card)]">
-        <div className="flex-1 text-sm text-[var(--color-text-secondary)]">
-          {scan
-            ? `发现 ${scan.entries.length} 个模型文件，合计 ${formatBytes(scan.totalSize)}`
-            : "扫描已知的本地模型目录（全程只读，不上传、不删除）"}
+        <div className="min-w-0 flex-1">
+          {scan ? (
+            <div className="flex items-center gap-6">
+              <div>
+                <div className="text-xs text-[var(--color-text-secondary)]">本地模型文件</div>
+                <div className="mt-0.5 text-2xl font-bold text-[var(--color-primary-dark)] tabular-nums">
+                  {scan.entries.length} 个
+                </div>
+              </div>
+              <div className="h-9 w-px bg-[var(--color-line)]" />
+              <div>
+                <div className="text-xs text-[var(--color-text-secondary)]">合计占用</div>
+                <div className="mt-0.5 text-2xl font-bold text-[var(--color-primary-dark)] tabular-nums">
+                  {formatBytes(scan.totalSize)}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="text-sm text-[var(--color-text-secondary)]">
+              扫描已知的本地模型目录（全程只读，不上传、不删除）
+            </div>
+          )}
         </div>
         <button
           onClick={start}
