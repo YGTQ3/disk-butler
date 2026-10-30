@@ -8,13 +8,13 @@ type Tab = "tree" | "large";
 const TABS: { id: Tab; label: string; hint: string; icon: React.ReactNode }[] = [
   {
     id: "tree",
-    label: "目录视图",
+    label: "磁盘视图",
     hint: "看清每一寸空间被谁占用，点击方块可以层层深入",
     icon: <FolderTree size={16} />,
   },
   {
     id: "large",
-    label: "大文件",
+    label: "大文件扫描",
     hint: "按单文件盘点 ≥500MB 的大文件，只读、不删除，删不删你自己定",
     icon: <HardDrive size={16} />,
   },

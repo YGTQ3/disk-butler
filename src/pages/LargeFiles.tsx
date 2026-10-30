@@ -101,7 +101,7 @@ export default function LargeFiles({ embedded = false }: { embedded?: boolean })
     <div className="flex h-full flex-col">
       {!embedded && (
         <header className="px-8 pt-6 pb-2">
-          <h1 className="text-xl font-semibold">大文件</h1>
+          <h1 className="text-xl font-semibold">大文件扫描</h1>
           <p className="mt-0.5 text-sm text-[var(--color-text-secondary)]">
             盘点各盘最大的文件（≥500MB），看看空间都被什么占了——只读、不删除，删不删你自己定
           </p>
