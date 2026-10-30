@@ -8,8 +8,10 @@ mod cleanup;
 mod collector;
 pub mod icon;
 pub mod knowledge;
+mod large_files;
 mod memory;
 pub mod mft_scan;
+mod models;
 pub mod scan;
 mod startup;
 mod stats;
@@ -27,6 +29,22 @@ use stats::CleanupStats;
 #[tauri::command]
 fn get_drives() -> Vec<DriveInfo> {
     scan::list_drives()
+}
+
+/// 空间洞察：只读盘点本地大模型文件（不删除）。
+#[tauri::command]
+async fn scan_models() -> Result<models::ModelScan, String> {
+    tauri::async_runtime::spawn_blocking(models::scan_models)
+        .await
+        .map_err(|e| format!("盘点模型失败：{}", e))
+}
+
+/// 空间洞察：只读扫描各盘大文件（不删除）。
+#[tauri::command]
+async fn scan_large_files(app: tauri::AppHandle) -> Result<large_files::LargeFilesScan, String> {
+    tauri::async_runtime::spawn_blocking(move || large_files::scan_large_files(Some(&app)))
+        .await
+        .map_err(|e| format!("扫描大文件失败：{}", e))
 }
 
 /// 扫描指定根目录（如 "C:\\"），后台线程执行并推送进度事件，完成后自动写入本地缓存。
@@ -333,6 +351,8 @@ pub fn run() {
     #[cfg(feature_bloatware)]
     let builder = builder.invoke_handler(tauri::generate_handler![
         get_drives,
+        scan_models,
+        scan_large_files,
         scan_drive,
         scan_dir,
         load_scan_cache,
@@ -367,6 +387,8 @@ pub fn run() {
     #[cfg(not(feature_bloatware))]
     let builder = builder.invoke_handler(tauri::generate_handler![
         get_drives,
+        scan_models,
+        scan_large_files,
         scan_drive,
         scan_dir,
         load_scan_cache,

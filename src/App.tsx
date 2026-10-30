@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { HardDrive, Sparkles, Rocket, Cpu, ShieldCheck, ShieldAlert, HeartHandshake, ExternalLink } from "lucide-react";
+import { HardDrive, Sparkles, Rocket, Cpu, ShieldCheck, ShieldAlert, HeartHandshake, ExternalLink, Boxes } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import DiskInsight from "./pages/DiskInsight";
 import Cleanup from "./pages/Cleanup";
 import Startup from "./pages/Startup";
 import MemoryCheck from "./pages/MemoryCheck";
+import SpaceInsight from "./pages/SpaceInsight";
 import BloatwareCheck from "./pages/BloatwareCheck";
 import ContributeModal from "./components/ContributeModal";
 import ThemeToggle from "./components/ThemeToggle";
@@ -12,7 +13,7 @@ import ThemeToggle from "./components/ThemeToggle";
 /** 项目主页（issue#8 用户诉求）：opener 已在 capabilities 放行 github.com/** */
 const PROJECT_HOME = "https://github.com/YGTQ3/disk-butler";
 
-type PageId = "insight" | "clean" | "startup" | "memory" | "bloatware";
+type PageId = "insight" | "space" | "clean" | "startup" | "memory" | "bloatware";
 
 interface NavItem {
   id: PageId;
@@ -23,6 +24,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: "insight", label: "磁盘透视", icon: <HardDrive size={20} />, ready: true },
+  { id: "space", label: "空间洞察", icon: <Boxes size={20} />, ready: true },
   { id: "clean", label: "一键清理", icon: <Sparkles size={20} />, ready: true },
   { id: "startup", label: "启动管理", icon: <Rocket size={20} />, ready: true },
   { id: "memory", label: "内存体检", icon: <Cpu size={20} />, ready: true },
@@ -116,7 +118,7 @@ function App() {
         </div>
 
         <div className="px-5 pb-4 text-[11px] leading-relaxed text-[var(--color-text-secondary)]">
-          v{__APP_VERSION__} · 透视 / 清理 / 启动 / 内存
+          v{__APP_VERSION__} · 透视 / 空间 / 清理 / 启动 / 内存
           <br />
           所有操作都会先告诉你“这是什么”
         </div>
@@ -140,6 +142,11 @@ function App() {
         {visited.has("memory") && (
           <div className={page === "memory" ? "h-full" : "hidden"}>
             <MemoryCheck />
+          </div>
+        )}
+        {visited.has("space") && (
+          <div className={page === "space" ? "h-full" : "hidden"}>
+            <SpaceInsight />
           </div>
         )}
         {__FEATURE_BLOATWARE__ && visited.has("bloatware") && (
