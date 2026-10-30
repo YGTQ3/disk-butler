@@ -792,6 +792,35 @@ fn candidates() -> Vec<Candidate> {
                 paths: vec![officeplus_tmp],
             });
         }
+
+        // Squirrel 更新临时文件：Discord/WeMod 等 Electron 应用共用。
+        // 2026-10-30 本机实测仅 Squirrel-Install.log/SquirrelSetup.log（16K），
+        // 样本 2043 达 1.45G（更新包解压中间产物）；三~四样本佐证。
+        let squirrel_tmp = local.join("SquirrelTemp");
+        if squirrel_tmp.exists() {
+            out.push(Candidate {
+                id: "squirrel-temp",
+                name: "Squirrel 更新临时文件",
+                description: "部分软件（如 Discord、WeMod）自动更新时解压的安装包和临时文件。",
+                impact: "没有影响。软件需要更新时会重新下载；若某软件正提示“重启以完成更新”，建议先完成更新再清理。",
+                safety: "safe",
+                paths: vec![squirrel_tmp],
+            });
+        }
+
+        // Docker Desktop 运行日志：2026-10-30 双样本佐证（1015-1538 6.85G / 1023-2040 1.66G）。
+        // 只点名 log 子目录；镜像/容器/卷与配置不在此，删后 Docker 自动重建。
+        let docker_log = local.join("Docker").join("log");
+        if docker_log.exists() {
+            out.push(Candidate {
+                id: "docker-logs",
+                name: "Docker 运行日志",
+                description: "Docker Desktop 的运行日志与排障信息（镜像、容器和你的项目不在这里）。",
+                impact: "没有影响。删除后 Docker 会重新写新日志，不影响容器、镜像和项目；但如果你正在排查 Docker 问题，历史日志会丢失，建议排障完成后再清。",
+                safety: "safe",
+                paths: vec![docker_log],
+            });
+        }
     }
 
     // 用户主目录下的开发/AI 缓存（体积大、重下载成本高，均列为谨慎项）
@@ -807,10 +836,24 @@ fn candidates() -> Vec<Candidate> {
         out.push(Candidate {
             id: "nuget-cache",
             name: "NuGet 包缓存",
-            description: ".NET 项目的依赖包缓存。",
+            description: ".NET 项目的依赖包下载缓存。",
             impact: "项目重新构建时需重新下载全部依赖，可能耗时较长。",
             safety: "caution",
-            paths: vec![home.join(".nuget").join("packages")],
+            // 2026-10-30 样本 + 本机实测：%LOCALAPPDATA%\NuGet 下另有 HTTP 包缓存，
+            // 目录名随版本为 v3-cache（本机实测）或 Cache（样本 0834），两者都探测；
+            // 同级的 Migrations 是配置迁移记录，不收录。
+            paths: {
+                let mut v = vec![home.join(".nuget").join("packages")];
+                if let Some(l) = &local {
+                    for sub in ["v3-cache", "Cache"] {
+                        let p = l.join("NuGet").join(sub);
+                        if p.exists() {
+                            v.push(p);
+                        }
+                    }
+                }
+                v
+            },
         });
         out.push(Candidate {
             id: "maven-cache",
@@ -1105,7 +1148,7 @@ fn kind_of(id: &str) -> &'static str {
         "temp" | "updaters" | "crash-reports" | "androidstudio-logs" | "synology-logs"
         | "wps-old-versions" | "islide-logs" | "originlab-temp" | "teamviewer-logs"
         | "game-logs" | "onedrive-logs" | "sogoupdf-logs" | "wondershare-logs"
-        | "officeplus-temp" => "junk",
+        | "officeplus-temp" | "squirrel-temp" | "docker-logs" => "junk",
         "idm-dwnldata" | "neatdm-cache" | "recycle-bin" => "data",
         _ => "cache",
     }

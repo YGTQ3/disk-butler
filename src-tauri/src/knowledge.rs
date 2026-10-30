@@ -716,6 +716,38 @@ const RULES: &[Rule] = &[
         description: "Qoder CN（原通义灵码）IDE 插件的本地数据：代码索引、补全缓存和聊天记录。可能很大（社区报告 10GB+），官方排障时会让手动删除；删除后需重新登录并重建索引。",
         safety: Safety::Caution,
     },
+    // 2026-10-30 样本 + 本机实测：NuGet 本地 HTTP 包缓存（v3-cache 为实测名，Cache 为样本机名）。
+    // 必须排在 appdata/local 泛化规则之前；同级 Migrations 是配置迁移记录，不在此列。
+    Rule {
+        needle: "appdata/local/nuget/v3-cache",
+        category: Category::Cache,
+        friendly_name: "NuGet 包缓存",
+        description: "NuGet（.NET 包管理器）下载的依赖包缓存。删除后项目还原时会重新下载，首次构建稍慢；项目与已安装的包不受影响。",
+        safety: Safety::Safe,
+    },
+    Rule {
+        needle: "appdata/local/nuget/cache",
+        category: Category::Cache,
+        friendly_name: "NuGet 包缓存",
+        description: "NuGet（.NET 包管理器）下载的依赖包缓存。删除后项目还原时会重新下载，首次构建稍慢；项目与已安装的包不受影响。",
+        safety: Safety::Safe,
+    },
+    // 2026-10-30 样本 + 本机实测：Electron/Squirrel 更新临时目录（安装日志与更新包解压中间产物）。
+    Rule {
+        needle: "appdata/local/squirreltemp",
+        category: Category::Cache,
+        friendly_name: "Squirrel 更新临时文件",
+        description: "Electron 应用自动更新时解压的安装包和临时文件。删除后软件需要更新时会重新下载；正在更新时建议先完成更新。",
+        safety: Safety::Safe,
+    },
+    // 2026-10-30 双样本：Docker Desktop 运行日志（只解释 log 子目录，不动镜像/容器/配置）。
+    Rule {
+        needle: "appdata/local/docker/log",
+        category: Category::Cache,
+        friendly_name: "Docker 运行日志",
+        description: "Docker Desktop 的运行日志与排障信息。删除后 Docker 会重新写日志，不影响镜像、容器和项目；正在排障时历史日志会丢失。",
+        safety: Safety::Safe,
+    },
     Rule {
         needle: "appdata/local",
         category: Category::Cache,
@@ -1740,5 +1772,34 @@ mod tests {
         let hit = classify(r"C:\ProgramData\cocos\editors");
         assert_eq!(hit.category, Category::Software);
         assert_eq!(hit.safety, Safety::Caution);
+    }
+
+    // 2026-10-30 样本 + 本机实测新增规则
+    #[test]
+    fn classify_nuget_local_v3_cache_is_safe() {
+        let hit = classify(r"C:\Users\x\AppData\Local\NuGet\v3-cache\abc");
+        assert_eq!(hit.category, Category::Cache);
+        assert_eq!(hit.safety, Safety::Safe);
+    }
+
+    #[test]
+    fn classify_nuget_local_cache_is_safe() {
+        let hit = classify(r"C:\Users\x\AppData\Local\NuGet\Cache\abc.nupkg");
+        assert_eq!(hit.category, Category::Cache);
+        assert_eq!(hit.safety, Safety::Safe);
+    }
+
+    #[test]
+    fn classify_squirreltemp_is_safe() {
+        let hit = classify(r"C:\Users\x\AppData\Local\SquirrelTemp\SquirrelSetup.log");
+        assert_eq!(hit.category, Category::Cache);
+        assert_eq!(hit.safety, Safety::Safe);
+    }
+
+    #[test]
+    fn classify_docker_log_is_safe() {
+        let hit = classify(r"C:\Users\x\AppData\Local\Docker\log\host\docker.log");
+        assert_eq!(hit.category, Category::Cache);
+        assert_eq!(hit.safety, Safety::Safe);
     }
 }
