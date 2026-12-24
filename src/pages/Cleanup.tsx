@@ -89,6 +89,7 @@ export default function Cleanup() {
   const [deepReport, setDeepReport] = useState<DeepCleanReport | null>(null);
   const [deepError, setDeepError] = useState("");
   const [deepElapsed, setDeepElapsed] = useState(0); // DISM 分析/清理已用时（秒），心跳显示
+  const [deepUpdatePending, setDeepUpdatePending] = useState(false);
   /** 深度清理完成后的结果弹窗（关闭后卡片内仍保留一行小结） */
   const [showDeepResult, setShowDeepResult] = useState(false);
 
@@ -286,6 +287,25 @@ export default function Cleanup() {
     setDeepElapsed(0);
     const t = setInterval(() => setDeepElapsed((s) => s + 1), 1000);
     return () => clearInterval(t);
+  }, [deepPhase]);
+
+  useEffect(() => {
+    if (deepPhase !== "intro" && deepPhase !== "confirm") {
+      setDeepUpdatePending(false);
+      return;
+    }
+    let cancelled = false;
+    setDeepUpdatePending(false);
+    void invoke<boolean>("check_update_pending")
+      .then((pending) => {
+        if (!cancelled) setDeepUpdatePending(pending);
+      })
+      .catch(() => {
+        if (!cancelled) setDeepUpdatePending(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [deepPhase]);
 
   return (
@@ -1006,13 +1026,24 @@ export default function Cleanup() {
                         3
                       </span>
                       <span className="min-w-0 text-sm">
-                        <span className="font-semibold">通常约 1~3 分钟，慢时更久</span>
+                        <span className="font-semibold">通常约 1~4 分钟，慢时更久</span>
                         <span className="mt-0.5 block text-xs text-[var(--color-text-secondary)]">
                           期间可以正常使用电脑
                         </span>
                       </span>
                     </div>
                   </div>
+
+                  {deepUpdatePending && (
+                    <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-warn-border bg-warn-bg px-4 py-3 text-xs leading-relaxed text-warn-text">
+                      <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warn-icon" />
+                      <span>
+                        <b>检测到系统有待重启的 Windows 更新</b>
+                        ：此时运行 DISM 分析容易报错或长时间卡住。建议先重启电脑，开机后等 5~10
+                        分钟让更新收尾再来；如果仍想现在试，也可以直接开始（本步只读）。
+                      </span>
+                    </div>
+                  )}
 
                   <div className="mt-4 flex items-center gap-2.5 rounded-xl bg-[var(--color-primary-soft)] px-4 py-3">
                     <ShieldCheck size={18} className="shrink-0 text-[var(--color-primary-dark)]" />
@@ -1107,6 +1138,17 @@ export default function Cleanup() {
                       </span>
                     </div>
                   </div>
+
+                  {deepUpdatePending && (
+                    <div className="mt-4 flex items-start gap-2.5 rounded-xl border border-warn-border bg-warn-bg px-4 py-3 text-xs leading-relaxed text-warn-text">
+                      <AlertTriangle size={16} className="mt-0.5 shrink-0 text-warn-icon" />
+                      <span>
+                        <b>检测到系统有待重启的 Windows 更新</b>
+                        ：此时执行组件清理容易失败（退出码 5 / 87）。强烈建议先重启电脑，开机后等 5~10
+                        分钟让更新彻底收尾后再清理。
+                      </span>
+                    </div>
+                  )}
 
                   <div className="mt-6 flex gap-3">
                     <button

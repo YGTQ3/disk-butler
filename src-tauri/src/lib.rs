@@ -106,7 +106,13 @@ async fn list_cleanup_items() -> Result<CleanupScan, String> {
         .map_err(|e| format!("扫描清理项失败：{}", e))
 }
 
-/// 高级：DISM 只读分析（需 UAC 授权，约 1~3 分钟，不做任何更改）。
+/// 只读检测系统是否有挂起更新/待重启（供 DISM 分析/清理前预警，不提权）。
+#[tauri::command]
+fn check_update_pending() -> bool {
+    cleanup::update_pending()
+}
+
+/// 高级：DISM 只读分析（需 UAC 授权，通常 1~4 分钟，不做任何更改）。
 #[tauri::command]
 async fn run_deep_analyze() -> Result<DeepAnalyzeReport, String> {
     tauri::async_runtime::spawn_blocking(cleanup::deep_analyze)
@@ -451,6 +457,7 @@ pub fn run() {
         load_scan_cache,
         list_cleanup_items,
         run_cleanup,
+        check_update_pending,
         run_deep_analyze,
         run_deep_clean,
         run_deep_clean_system,
@@ -490,6 +497,7 @@ pub fn run() {
         load_scan_cache,
         list_cleanup_items,
         run_cleanup,
+        check_update_pending,
         run_deep_analyze,
         run_deep_clean,
         run_deep_clean_system,

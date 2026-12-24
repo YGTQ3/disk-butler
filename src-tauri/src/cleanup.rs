@@ -1414,11 +1414,11 @@ fn ps_single_quote_escape(s: &str) -> String {
     s.replace('\'', "''")
 }
 
-/// DISM 退出码的人话翻译（反馈 Y=5 / AE=87 同源缺口）：只翻有把握的，其余不猜。
+/// DISM 退出码的人话翻译（反馈 Y=5 / AD=5 收尾窗口 / AE=87 同源缺口）：只翻有把握的，其余不猜。
 fn dism_exit_hint(code: i32) -> &'static str {
     match code {
-        5 => "系统拒绝了 DISM 的写入：多为安全软件拦截、或 Windows Modules Installer 服务被禁用。可临时退出安全软件、或把该服务改回手动后重试。",
-        87 => "DISM 认为收到的命令参数无效：多为系统 servicing 状态异常（如挂起的更新）。可先重启一次让更新装完再重试。",
+        5 => "系统拒绝了 DISM 的写入：若刚重启过电脑，系统可能仍在后台进行更新收尾，等 5~10 分钟再重试；若非刚重启，多为安全软件拦截、或 Windows Modules Installer 服务被禁用，可临时退出安全软件或把该服务改回手动后重试。",
+        87 => "DISM 认为收到的命令参数无效：多为系统 servicing 状态异常（如挂起的更新）。请先重启电脑，开机后等 5~10 分钟让更新彻底收尾再重试。",
         _ => "可稍后重试；若反复出现，请把下方「本次执行的命令」和退出码反馈给作者。",
     }
 }
@@ -1570,16 +1570,25 @@ pub fn deep_clean() -> Result<DeepCleanReport, String> {
 
 // ---------- 高级：系统级清理（Windows\Temp + 更新缓存，需提权） ----------
 
-/// 是否有挂起的 Windows 更新/待重启（清更新缓存前必须为否，避免打断进行中的更新）。
-fn update_pending() -> bool {
+fn pending_xml_exists(system_root: &std::path::Path) -> bool {
+    system_root.join("WinSxS").join("pending.xml").exists()
+}
+
+/// 是否有挂起的 Windows 更新/待重启（系统更新缓存跳过与 DISM 跑前预警共用，纯只读无需提权）。
+pub fn update_pending() -> bool {
     use winreg::enums::HKEY_LOCAL_MACHINE;
     use winreg::RegKey;
     let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-    hklm.open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending")
+    let reg_pending = hklm
+        .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending")
         .is_ok()
         || hklm
             .open_subkey(r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired")
-            .is_ok()
+            .is_ok();
+    let xml_pending = std::env::var_os("SystemRoot")
+        .map(|r| pending_xml_exists(std::path::Path::new(&r)))
+        .unwrap_or(false);
+    reg_pending || xml_pending
 }
 
 /// 将脚本编码为 PowerShell -EncodedCommand 参数（UTF-16LE 后 Base64）。
@@ -1858,10 +1867,24 @@ mod tests {
 
     #[test]
     fn dism_exit_hint_covers_known_codes_without_guessing() {
+        assert!(dism_exit_hint(5).contains("更新收尾"));
         assert!(dism_exit_hint(5).contains("安全软件"));
         assert!(dism_exit_hint(87).contains("参数无效"));
+        assert!(dism_exit_hint(87).contains("5~10 分钟"));
         // 未知码不猜原因，只引导反馈
         assert!(dism_exit_hint(12345).contains("反馈给作者"));
+    }
+
+    #[test]
+    fn pending_xml_exists_detects_winsxs_pending_file() {
+        let base = std::env::temp_dir().join(format!("diskbutler-pending-xml-{}", std::process::id()));
+        let winsxs = base.join("WinSxS");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&winsxs).unwrap();
+        assert!(!pending_xml_exists(&base));
+        std::fs::write(winsxs.join("pending.xml"), b"<pending/>").unwrap();
+        assert!(pending_xml_exists(&base));
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
