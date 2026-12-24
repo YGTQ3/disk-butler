@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 功能建议与投票
+    url: https://github.com/YGTQ3/disk-butler/discussions/categories/ideas
+    about: 提新功能想法、改进建议，并为喜欢的建议投票
+  - name: 讨论区
+    url: https://github.com/YGTQ3/disk-butler/discussions
+    about: 查看全部讨论与投票
