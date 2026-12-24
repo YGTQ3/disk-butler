@@ -13,7 +13,7 @@
 ![Rust](https://img.shields.io/badge/core-Rust-orange)
 ![Offline](https://img.shields.io/badge/联网-零请求-blueviolet)
 
-[📥 下载最新版](https://github.com/YGTQ3/disk-butler/releases) · [功能一览](#-四大功能) · [它凭什么让你放心](#-它凭什么让你放心)
+[📥 下载最新版](https://github.com/YGTQ3/disk-butler/releases) · [💡 功能建议与投票](https://github.com/YGTQ3/disk-butler/discussions/categories/ideas) · [功能一览](#-四大功能) · [它凭什么让你放心](#-它凭什么让你放心)
 
 </div>
 
@@ -138,6 +138,15 @@ set CARGO_BUILD_JOBS=2 && npm run tauri build
 把报告发给我们，你电脑上那些小众软件的缓存就能被下一个版本安全地识别。
 
 📮 报告请发到：**ygtq1021@126.com**（软件内「帮它认识更多软件」生成报告后可直接复制邮箱）
+
+## 💡 功能建议与投票
+
+有想加的功能、想改进的地方或使用中的痛点，欢迎到 GitHub Discussions 的 **Ideas（功能建议）** 分类发帖；看到喜欢的建议点 👍 / Upvote 就是投票，列表按 **Top** 排序即可查看票数排行。
+
+- 👉 **[功能建议与投票（Ideas）](https://github.com/YGTQ3/disk-butler/discussions/categories/ideas)**
+- 使用中遇到的 Bug / 报错，请到 [Issues](https://github.com/YGTQ3/disk-butler/issues) 反馈
+
+你的建议会直接影响下一个版本的优先级。
 
 ## 📄 许可
 

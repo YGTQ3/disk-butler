@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { HardDrive, Sparkles, Rocket, Cpu, ShieldCheck, ShieldAlert, HeartHandshake, ExternalLink, Boxes } from "lucide-react";
+import { HardDrive, Sparkles, Rocket, Cpu, ShieldCheck, ShieldAlert, HeartHandshake, ExternalLink, Boxes, Lightbulb } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import Cleanup from "./pages/Cleanup";
 import Startup from "./pages/Startup";
@@ -12,6 +12,8 @@ import ThemeToggle from "./components/ThemeToggle";
 
 /** 项目主页（issue#8 用户诉求）：opener 已在 capabilities 放行 github.com/** */
 const PROJECT_HOME = "https://github.com/YGTQ3/disk-butler";
+/** 功能建议与投票（GitHub Discussions Ideas 分类，外跳浏览器，应用本体零网络请求） */
+const FEATURE_REQUESTS_URL = "https://github.com/YGTQ3/disk-butler/discussions/categories/ideas";
 
 type PageId = "insight" | "models" | "clean" | "startup" | "memory" | "bloatware";
 
@@ -107,6 +109,14 @@ function App() {
           >
             <HeartHandshake size={20} />
             <span className="flex-1">帮它认识更多软件</span>
+          </button>
+          {/* 功能建议与投票：外跳 GitHub Discussions Ideas 分类，应用本体零网络请求 */}
+          <button
+            onClick={() => openUrl(FEATURE_REQUESTS_URL).catch((e) => console.error("打开功能建议页失败", e))}
+            className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)]"
+          >
+            <Lightbulb size={20} />
+            <span className="flex-1">功能建议与投票</span>
           </button>
           {/* 项目主页快捷入口（issue#8）：浏览器打开 GitHub，应用本体零网络请求（issue#8#issuecomment-5410456562 已承诺） */}
           <button
