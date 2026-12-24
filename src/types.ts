@@ -212,6 +212,31 @@ export interface SpaceCache<T> {
   data: T;
 }
 
+export interface ModelEntry {
+  source: string;
+  name: string;
+  displayName?: string | null;
+  group?: string | null;
+  path: string;
+  size: number;
+  modified: number;
+  cliHint?: string | null;
+  isOrphan: boolean;
+}
+
+export interface ScannedModelDir {
+  source: string;
+  path: string;
+  exists: boolean;
+  isCustom: boolean;
+}
+
+export interface ModelScan {
+  entries: ModelEntry[];
+  totalSize: number;
+  scannedDirs: ScannedModelDir[];
+}
+
 /** 分类 -> 设计令牌色（与 tokens.css / DESIGN.md 一致） */
 export const CATEGORY_COLOR: Record<Category, string> = {
   system: "var(--color-cat-system)",
