@@ -116,7 +116,7 @@ function App() {
             className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-left text-sm text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)]"
           >
             <Lightbulb size={20} />
-            <span className="flex-1">功能建议与投票</span>
+            <span className="flex-1">功能建议</span>
           </button>
           {/* 项目主页快捷入口（issue#8）：浏览器打开 GitHub，应用本体零网络请求（issue#8#issuecomment-5410456562 已承诺） */}
           <button
