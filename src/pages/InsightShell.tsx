@@ -15,7 +15,7 @@ const TABS: { id: Tab; label: string; hint: string; icon: React.ReactNode }[] = 
   {
     id: "large",
     label: "大文件扫描",
-    hint: "按单文件盘点 ≥500MB 的大文件，只读、不删除，删不删你自己定",
+    hint: "按单文件盘点大文件（支持选盘、阈值切换与 MFT 秒级加速），只读、不删除，删不删你自己定",
     icon: <HardDrive size={16} />,
   },
 ];

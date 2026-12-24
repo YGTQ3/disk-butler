@@ -237,6 +237,36 @@ export interface ModelScan {
   scannedDirs: ScannedModelDir[];
 }
 
+export interface LargeFile {
+  name: string;
+  path: string;
+  size: number;
+  modified: number;
+  drive: string;
+  kind: string;
+}
+
+export interface LargeFilesScan {
+  entries: LargeFile[];
+  totalSize: number;
+  matchedCount: number;
+  scannedFiles: number;
+  excluded: string[];
+  minSize: number;
+  scannedDrives: string[];
+  engine: string;
+  cancelled: boolean;
+}
+
+export interface LargeFilesProgress {
+  drive: string;
+  filesScanned: number;
+  bytesScanned: number;
+  currentPath: string;
+  engine: string;
+  done: boolean;
+}
+
 /** 分类 -> 设计令牌色（与 tokens.css / DESIGN.md 一致） */
 export const CATEGORY_COLOR: Record<Category, string> = {
   system: "var(--color-cat-system)",
