@@ -1319,6 +1319,8 @@ pub struct DeepAnalyzeReport {
     pub recommended: Option<bool>,
     /// “备份和已禁用的功能”体积（GB）——可清理主体，供前端大字标注预估释放量
     pub backup_gb: Option<f64>,
+    /// 用户主动中止了本次只读分析
+    pub cancelled: bool,
 }
 
 /// 从 DISM 输出中提取关键信息行与推荐结论（中英文系统兼容）
@@ -1371,6 +1373,7 @@ fn parse_dism_analyze(text: &str) -> DeepAnalyzeReport {
         lines: lines_out,
         recommended,
         backup_gb,
+        cancelled: false,
     }
 }
 
@@ -1439,6 +1442,127 @@ fn dism_inner_command(dism_args: &str, log: &std::path::Path) -> String {
 /// DISM 版（dism_ps_command）原样透传 Dism.exe 退出码，理论上若 DISM 返回 1223 会有歧义，
 /// 但 1223 非 DISM 文档码、用户已同意授权时几乎不可能，属可接受（CodeReview 2026-10-08 记录）。
 const UAC_CANCELLED_EXIT: i32 = 1223;
+const DISM_ANALYZE_CANCELLED_EXIT: i32 = 90001;
+
+struct ActiveDismAnalyze {
+    cancel_flag: std::path::PathBuf,
+    cancelled: bool,
+}
+
+static ACTIVE_DISM_ANALYZE: std::sync::Mutex<Option<ActiveDismAnalyze>> =
+    std::sync::Mutex::new(None);
+
+struct DismAnalyzeGuard {
+    log: std::path::PathBuf,
+    err_log: std::path::PathBuf,
+    cancel_flag: std::path::PathBuf,
+}
+
+impl DismAnalyzeGuard {
+    fn acquire(
+        log: std::path::PathBuf,
+        err_log: std::path::PathBuf,
+        cancel_flag: std::path::PathBuf,
+    ) -> Result<Self, String> {
+        let mut slot = ACTIVE_DISM_ANALYZE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if slot.is_some() {
+            return Err("当前已有 DISM 分析在进行中，请勿重复启动。".to_string());
+        }
+        *slot = Some(ActiveDismAnalyze {
+            cancel_flag: cancel_flag.clone(),
+            cancelled: false,
+        });
+        Ok(Self {
+            log,
+            err_log,
+            cancel_flag,
+        })
+    }
+
+    fn was_cancelled(&self) -> bool {
+        ACTIVE_DISM_ANALYZE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .map(|a| a.cancelled)
+            .unwrap_or(false)
+    }
+}
+
+impl Drop for DismAnalyzeGuard {
+    fn drop(&mut self) {
+        let mut slot = ACTIVE_DISM_ANALYZE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+        let _ = std::fs::remove_file(&self.cancel_flag);
+        drop(slot);
+        let _ = std::fs::remove_file(&self.log);
+        let _ = std::fs::remove_file(&self.err_log);
+    }
+}
+
+/// 请求中止当前运行中的只读 DISM 分析（不接受前端传参，仅写后端持有的随机哨兵路径）。
+pub fn cancel_deep_analyze() -> Result<bool, String> {
+    let mut slot = ACTIVE_DISM_ANALYZE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let Some(active) = slot.as_mut() else {
+        return Ok(false);
+    };
+    std::fs::write(&active.cancel_flag, b"1").map_err(|e| format!("写入中止信号失败：{}", e))?;
+    active.cancelled = true;
+    Ok(true)
+}
+
+/// 提权侧内联看门狗脚本（-EncodedCommand 传递，不向 %TEMP% 落脚本文件；防 TOCTOU）。
+/// 仅对只读分析提供精确取消：持有 Dism.exe 真实进程句柄，仅以 Test-Path 检测哨兵存在性（不读内容）。
+fn dism_analyze_watchdog_script(
+    log: &std::path::Path,
+    err_log: &std::path::Path,
+    cancel_flag: &std::path::Path,
+) -> String {
+    let out_ps = ps_single_quote_escape(&log.display().to_string());
+    let err_ps = ps_single_quote_escape(&err_log.display().to_string());
+    let flag_ps = ps_single_quote_escape(&cancel_flag.display().to_string());
+    format!(
+        "Write-Host '正在执行 DISM 只读分析（不修改系统），完成后本窗口会自动关闭，请勿手动关闭...'; \
+         $flag = '{flag_ps}'; \
+         if (Test-Path -LiteralPath $flag) {{ exit {cancel_code} }}; \
+         $dism = Join-Path $env:SystemRoot 'System32\\Dism.exe'; \
+         try {{ \
+           $p = Start-Process -FilePath $dism -ArgumentList '/Online','/Cleanup-Image','/AnalyzeComponentStore' \
+             -NoNewWindow -PassThru -ErrorAction Stop -RedirectStandardOutput '{out_ps}' -RedirectStandardError '{err_ps}'; \
+         }} catch {{ exit -1 }}; \
+         if ($null -eq $p) {{ exit -1 }}; \
+         $null = $p.Handle; \
+         while (-not $p.HasExited) {{ \
+           if (Test-Path -LiteralPath $flag) {{ \
+             try {{ $p.Kill() }} catch {{}}; \
+             try {{ $null = $p.WaitForExit(3000) }} catch {{}}; \
+             exit {cancel_code} \
+           }}; \
+           Start-Sleep -Milliseconds 500 \
+         }}; \
+         $p.WaitForExit(); \
+         $code = $p.ExitCode; if ($null -eq $code) {{ $code = -1 }}; exit $code",
+        cancel_code = DISM_ANALYZE_CANCELLED_EXIT
+    )
+}
+
+fn dism_analyze_ps_command(
+    log: &std::path::Path,
+    err_log: &std::path::Path,
+    cancel_flag: &std::path::Path,
+) -> String {
+    let encoded = encode_ps_command(&dism_analyze_watchdog_script(log, err_log, cancel_flag));
+    format!(
+        "try {{ $p = Start-Process -Verb RunAs -Wait -PassThru -FilePath powershell.exe -ArgumentList '-NoProfile','-EncodedCommand','{}'; $code = $p.ExitCode; if ($null -eq $code) {{ $code = -1 }}; exit $code }} catch {{ exit {} }}",
+        encoded, UAC_CANCELLED_EXIT
+    )
+}
 
 /// 包一层提权 PowerShell：同步等待、退出码透传。
 /// try/catch 精确捕获 UAC 取消（Start-Process -Verb RunAs 被拒会抛 Win32 异常）→ 专用码 UAC_CANCELLED_EXIT，
@@ -1458,21 +1582,30 @@ fn dism_display_command(dism_args: &str, log: &std::path::Path) -> String {
 }
 
 /// 只读分析：DISM /AnalyzeComponentStore，不做任何更改。
-/// 提权运行并把输出写入临时日志，完成后按 BOM/UTF-8/GBK 识别解码。
+/// 经单次提权内联看门狗执行，支持后端哨兵精准中止；完成后按 BOM/UTF-8/GBK 识别解码。
 pub fn deep_analyze() -> Result<DeepAnalyzeReport, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .subsec_nanos();
-    let log = std::env::temp_dir().join(format!("diskbutler-dism-a{:x}.log", nonce));
+    let uniq = format!(
+        "{}-{:x}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp = std::env::temp_dir();
+    let log = tmp.join(format!("diskbutler-dism-a-{}.log", uniq));
+    let err_log = tmp.join(format!("diskbutler-dism-ae-{}.log", uniq));
+    let cancel_flag = tmp.join(format!("diskbutler-dism-cancel-{}.flag", uniq));
     let _ = std::fs::remove_file(&log);
+    let _ = std::fs::remove_file(&err_log);
+    let _ = std::fs::remove_file(&cancel_flag);
+    let guard = DismAnalyzeGuard::acquire(log.clone(), err_log.clone(), cancel_flag.clone())?;
     let dism_args = "/Online /Cleanup-Image /AnalyzeComponentStore";
 
-    // 用提权的 cmd 重定向输出到日志，保留 DISM 原始字节，随后统一解码。
-    let ps = dism_ps_command(dism_args, &log);
+    let ps = dism_analyze_ps_command(&log, &err_log, &cancel_flag);
     let status = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps])
         .creation_flags(CREATE_NO_WINDOW)
@@ -1480,27 +1613,50 @@ pub fn deep_analyze() -> Result<DeepAnalyzeReport, String> {
         .map_err(|e| format!("启动分析失败：{}", e))?;
 
     let code = status.code().unwrap_or(-1);
+    if guard.was_cancelled() || code == DISM_ANALYZE_CANCELLED_EXIT {
+        return Ok(DeepAnalyzeReport {
+            lines: Vec::new(),
+            recommended: None,
+            backup_gb: None,
+            cancelled: true,
+        });
+    }
     if code == UAC_CANCELLED_EXIT {
-        let _ = std::fs::remove_file(&log);
         return Err("已取消授权，未执行分析。".to_string());
     }
     if code != 0 {
-        let _ = std::fs::remove_file(&log);
+        let tail = [&log, &err_log]
+            .iter()
+            .filter_map(|p| std::fs::read(p).ok())
+            .map(|b| decode_dism_output(&b))
+            .flat_map(|t| {
+                t.lines()
+                    .rev()
+                    .filter(|l| !l.trim().is_empty() && !l.starts_with('['))
+                    .take(2)
+                    .map(|l| l.trim().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .take(3)
+            .collect::<Vec<_>>()
+            .join(" | ");
+        let tail_seg = if tail.is_empty() {
+            String::new()
+        } else {
+            format!(" 原始信息：{}", tail)
+        };
         return Err(format!(
-            "分析未完成（退出码 {}）。{} 本次执行的命令：{}",
+            "分析未完成（退出码 {}）。{}{} 本次执行的命令：{}",
             code,
             dism_exit_hint(code),
+            tail_seg,
             dism_display_command(dism_args, &log)
         ));
     }
 
-    let bytes = std::fs::read(&log).map_err(|e| {
-        let _ = std::fs::remove_file(&log);
-        format!("读取分析结果失败：{}", e)
-    })?;
+    let bytes = std::fs::read(&log).map_err(|e| format!("读取分析结果失败：{}", e))?;
     let text = decode_dism_output(&bytes);
     let report = parse_dism_analyze(&text);
-    let _ = std::fs::remove_file(&log); // 卫生：用完即删，不留残留在 %TEMP%
     if report.lines.is_empty() {
         return Err("分析完成但未能读到报告内容，可稍后重试。".to_string());
     }
@@ -1873,6 +2029,49 @@ mod tests {
         assert!(dism_exit_hint(87).contains("5~10 分钟"));
         // 未知码不猜原因，只引导反馈
         assert!(dism_exit_hint(12345).contains("反馈给作者"));
+    }
+
+    #[test]
+    fn dism_analyze_watchdog_escapes_apostrophe_and_uses_encoded_command() {
+        let log = std::path::Path::new(r"C:\Users\O'Neil\Temp\a.log");
+        let err = std::path::Path::new(r"C:\Users\O'Neil\Temp\ae.log");
+        let flag = std::path::Path::new(r"C:\Users\O'Neil\Temp\cancel.flag");
+        let script = dism_analyze_watchdog_script(log, err, flag);
+        assert!(script.contains(r"O''Neil\Temp\a.log"));
+        assert!(script.contains(r"O''Neil\Temp\ae.log"));
+        assert!(script.contains(r"O''Neil\Temp\cancel.flag"));
+        assert!(script.contains("-ErrorAction Stop"));
+        assert!(script.contains("if ($null -eq $p) { exit -1 }"));
+        assert!(script.contains("$null = $p.Handle"));
+        assert!(script.contains("Test-Path -LiteralPath $flag"));
+        assert!(script.contains(&DISM_ANALYZE_CANCELLED_EXIT.to_string()));
+        assert!(!script.contains("TiWorker"), "中止分析只杀 Dism.exe，不可误杀 TiWorker");
+
+        let outer = dism_analyze_ps_command(log, err, flag);
+        assert!(outer.contains("'-NoProfile','-EncodedCommand'"));
+        assert!(outer.ends_with(&format!("catch {{ exit {} }}", UAC_CANCELLED_EXIT)));
+    }
+
+    #[test]
+    fn dism_analyze_guard_blocks_concurrent_and_signals_cancel() {
+        let base = std::env::temp_dir().join(format!("diskbutler-guard-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&base);
+        let log = base.join("a.log");
+        let err = base.join("ae.log");
+        let flag = base.join("cancel.flag");
+
+        assert_eq!(cancel_deep_analyze().unwrap(), false);
+        {
+            let guard = DismAnalyzeGuard::acquire(log.clone(), err.clone(), flag.clone()).unwrap();
+            assert!(DismAnalyzeGuard::acquire(log.clone(), err.clone(), flag.clone()).is_err());
+            assert!(!guard.was_cancelled());
+            assert_eq!(cancel_deep_analyze().unwrap(), true);
+            assert!(guard.was_cancelled());
+            assert!(flag.exists());
+        }
+        assert!(!flag.exists(), "Drop 后哨兵文件应自动清理");
+        assert_eq!(cancel_deep_analyze().unwrap(), false);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

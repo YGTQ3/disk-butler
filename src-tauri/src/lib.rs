@@ -120,6 +120,12 @@ async fn run_deep_analyze() -> Result<DeepAnalyzeReport, String> {
         .map_err(|e| format!("分析任务失败：{}", e))?
 }
 
+/// 中止正在进行的只读 DISM 分析（不接受路径参数，写后端独占随机哨兵文件）。
+#[tauri::command]
+fn cancel_deep_analyze() -> Result<bool, String> {
+    cleanup::cancel_deep_analyze()
+}
+
 /// 高级：系统深度清理（DISM 组件存储，需 UAC 授权，耗时 5~20 分钟）。
 #[tauri::command]
 async fn run_deep_clean(app: tauri::AppHandle) -> Result<DeepCleanReport, String> {
@@ -459,6 +465,7 @@ pub fn run() {
         run_cleanup,
         check_update_pending,
         run_deep_analyze,
+        cancel_deep_analyze,
         run_deep_clean,
         run_deep_clean_system,
         analyze_system_clean,
@@ -499,6 +506,7 @@ pub fn run() {
         run_cleanup,
         check_update_pending,
         run_deep_analyze,
+        cancel_deep_analyze,
         run_deep_clean,
         run_deep_clean_system,
         analyze_system_clean,

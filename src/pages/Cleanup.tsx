@@ -88,6 +88,8 @@ export default function Cleanup() {
   const [analyzeReport, setAnalyzeReport] = useState<DeepAnalyzeReport | null>(null);
   const [deepReport, setDeepReport] = useState<DeepCleanReport | null>(null);
   const [deepError, setDeepError] = useState("");
+  const [deepNotice, setDeepNotice] = useState("");
+  const [deepCancelling, setDeepCancelling] = useState(false);
   const [deepElapsed, setDeepElapsed] = useState(0); // DISM 分析/清理已用时（秒），心跳显示
   const [deepUpdatePending, setDeepUpdatePending] = useState(false);
   /** 深度清理完成后的结果弹窗（关闭后卡片内仍保留一行小结） */
@@ -253,19 +255,43 @@ export default function Cleanup() {
   async function doDeepAnalyze() {
     setDeepPhase("analyzing");
     setDeepError("");
+    setDeepNotice("");
+    setDeepCancelling(false);
     try {
       const r = await invoke<DeepAnalyzeReport>("run_deep_analyze");
+      if (r.cancelled) {
+        setDeepNotice("已中止本次只读分析，未对系统做任何更改。后台组件服务将在数秒内自行收尾。");
+        setDeepPhase(analyzeReport ? "analyzed" : "idle");
+        return;
+      }
       setAnalyzeReport(r);
       setDeepPhase("analyzed");
     } catch (e) {
       setDeepError(String(e));
-      setDeepPhase("idle");
+      setDeepPhase(analyzeReport ? "analyzed" : "idle");
+    } finally {
+      setDeepCancelling(false);
+    }
+  }
+
+  async function doCancelDeepAnalyze() {
+    if (deepCancelling) return;
+    setDeepCancelling(true);
+    try {
+      const signalled = await invoke<boolean>("cancel_deep_analyze");
+      if (!signalled) {
+        setDeepCancelling(false);
+      }
+    } catch (e) {
+      setDeepCancelling(false);
+      setDeepError(String(e));
     }
   }
 
   async function doDeepClean() {
     setDeepPhase("running");
     setDeepError("");
+    setDeepNotice("");
     try {
       const r = await invoke<DeepCleanReport>("run_deep_clean");
       setDeepReport(r);
@@ -499,21 +525,37 @@ export default function Cleanup() {
                   ⚠ 清理后将无法卸载/回滚现有的 Windows 更新（系统运行正常则基本无影响）。
                 </div>
 
-                {/* 分析中（0.8.0 DISM 体验批 #1 已用时心跳 + #2 诚实文案 + #3 卡住软阈值） */}
+                {/* 分析中（0.8.0 DISM 体验批 #1 已用时心跳 + #2 诚实文案 + #3 卡住软阈值 + 只读分析中止） */}
                 {deepPhase === "analyzing" && (
                   <>
                     <div className="mt-3 flex items-start gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
                       <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-[var(--color-primary)]" />
-                      <span>
+                      <span className="min-w-0 flex-1">
                         正在分析中（只读，不做任何更改）……通常几分钟，系统更新积压多时会更久。
                         <b className="text-[var(--color-text-main)]">已用时 {fmtElapsed(deepElapsed)}</b>
                         。黑色终端窗口会自己关闭，请不要手动关它。
                       </span>
+                      <button
+                        onClick={doCancelDeepAnalyze}
+                        disabled={deepCancelling}
+                        className="shrink-0 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                      >
+                        {deepCancelling ? "正在中止…" : "中止分析"}
+                      </button>
                     </div>
                     {deepElapsed >= DEEP_ANALYZE_STUCK_SEC && (
-                      <div className="mt-2 rounded-xl bg-warn-bg-strong px-3.5 py-2.5 text-xs leading-relaxed text-warn-text">
-                        ⏳ 已运行 {fmtElapsed(deepElapsed)}，比通常久。DISM 多半在啃大量旧组件、或撞上系统更新收尾——
-                        <b>它没有死，请再耐心等等、别关黑窗</b>。分析是只读的，若超过 30~40 分钟仍无动静，可放心重启一次（让挂起更新装完）再重试。
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn-bg-strong px-3.5 py-2.5 text-xs leading-relaxed text-warn-text">
+                        <span className="min-w-0 flex-1">
+                          ⏳ 已运行 {fmtElapsed(deepElapsed)}，比通常久。DISM 多半在啃大量旧组件、或撞上系统更新收尾——
+                          <b>它没有死，你可以继续等</b>；分析是只读的，如不想再等，也可点右侧按钮安全中止，稍后重启一次让更新装完再试。
+                        </span>
+                        <button
+                          onClick={doCancelDeepAnalyze}
+                          disabled={deepCancelling}
+                          className="shrink-0 rounded-lg border border-warn-border bg-[var(--color-surface)] px-3 py-1 text-[11px] font-medium text-warn-text-strong transition-colors hover:bg-warn-bg disabled:opacity-50"
+                        >
+                          {deepCancelling ? "正在中止…" : "中止分析"}
+                        </button>
                       </div>
                     )}
                   </>
@@ -588,6 +630,11 @@ export default function Cleanup() {
                     ✅ 深度清理完成，释放{" "}
                     <b>{formatBytes(deepReport.freed)}</b>（C 盘剩余{" "}
                     {formatBytes(deepReport.freeBefore)} → {formatBytes(deepReport.freeAfter)}）
+                  </div>
+                )}
+                {deepNotice && (
+                  <div className="mt-3 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                    {deepNotice}
                   </div>
                 )}
                 {deepError && (

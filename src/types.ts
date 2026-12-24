@@ -138,6 +138,7 @@ export interface DeepAnalyzeReport {
   lines: string[];
   recommended: boolean | null;
   backupGb: number | null;
+  cancelled?: boolean;
 }
 
 export interface ItemResult {
