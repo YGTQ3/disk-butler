@@ -1309,6 +1309,14 @@ pub struct SystemAnalyzeReport {
     pub update_pending: bool,
 }
 
+/// DISM 执行期间的真实进度事件（仅当日志中确实解析到 `[...xx.x%]` 时发送）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DismProgress {
+    pub phase: &'static str,
+    pub percent: f64,
+}
+
 /// DISM 只读分析报告：原始关键行 + 微软是否推荐清理
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1407,6 +1415,101 @@ fn decode_dism_output(bytes: &[u8]) -> String {
     match utf8 {
         Some(utf8) if dism_report_score(utf8) >= dism_report_score(&gbk) => utf8.to_string(),
         Some(_) | None => gbk.into_owned(),
+    }
+}
+
+/// 从 DISM 重定向输出中解析最新一条进度条百分比（形如 `[===   12.5%   ]`）。
+/// 仅匹配方括号包裹的 DISM 进度行，避免误匹配正文中的普通 `%`；读不到返回 None（不造假 0%）。
+fn parse_dism_progress(bytes: &[u8]) -> Option<f64> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let text = decode_dism_output(bytes);
+    for seg in text.rsplit(['\r', '\n']) {
+        let s = seg.trim();
+        let Some(inner) = s.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) else {
+            continue;
+        };
+        let Some(pct_pos) = inner.find('%') else {
+            continue;
+        };
+        let before = inner[..pct_pos].trim_end();
+        let num_str: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit() || *c == '.')
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if num_str.is_empty() {
+            continue;
+        }
+        if let Ok(v) = num_str.parse::<f64>() {
+            if v.is_finite() && (0.0..=100.0).contains(&v) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+/// 读取 DISM 日志尾部（最多 8KB）解析实时进度；文件未生成或暂时被锁时静默返回 None。
+fn read_dism_log_progress(log: &std::path::Path) -> Option<f64> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = std::fs::File::open(log).ok()?;
+    let len = f.metadata().ok()?.len();
+    if len == 0 {
+        return None;
+    }
+    const TAIL_MAX: u64 = 8192;
+    let mut buf = Vec::new();
+    if len <= TAIL_MAX {
+        f.read_to_end(&mut buf).ok()?;
+    } else {
+        let mut bom = [0u8; 2];
+        let _ = f.read_exact(&mut bom);
+        let has_utf16_bom = bom == [0xFF, 0xFE] || bom == [0xFE, 0xFF];
+        let mut start = len - TAIL_MAX;
+        if has_utf16_bom {
+            start = (start / 2) * 2;
+            buf.extend_from_slice(&bom);
+        }
+        f.seek(SeekFrom::Start(start)).ok()?;
+        let mut tail = vec![0u8; TAIL_MAX as usize];
+        let n = f.read(&mut tail).ok()?;
+        buf.extend_from_slice(&tail[..n]);
+    }
+    parse_dism_progress(&buf)
+}
+
+fn wait_child_with_log_progress(
+    mut child: std::process::Child,
+    log: &std::path::Path,
+    mut on_progress: impl FnMut(f64),
+) -> Result<std::process::ExitStatus, String> {
+    let mut last_pct: Option<f64> = None;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {}
+            Err(_) => {
+                return child
+                    .wait()
+                    .map_err(|e| format!("等待任务完成失败：{}", e));
+            }
+        }
+        if let Some(pct) = read_dism_log_progress(log) {
+            let changed = match last_pct {
+                Some(prev) => (pct - prev).abs() >= 0.05,
+                None => true,
+            };
+            if changed {
+                last_pct = Some(pct);
+                on_progress(pct);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1000));
     }
 }
 
@@ -1583,7 +1686,9 @@ fn dism_display_command(dism_args: &str, log: &std::path::Path) -> String {
 
 /// 只读分析：DISM /AnalyzeComponentStore，不做任何更改。
 /// 经单次提权内联看门狗执行，支持后端哨兵精准中止；完成后按 BOM/UTF-8/GBK 识别解码。
-pub fn deep_analyze() -> Result<DeepAnalyzeReport, String> {
+pub fn deep_analyze(
+    on_progress: impl FnMut(f64),
+) -> Result<DeepAnalyzeReport, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -1606,11 +1711,12 @@ pub fn deep_analyze() -> Result<DeepAnalyzeReport, String> {
     let dism_args = "/Online /Cleanup-Image /AnalyzeComponentStore";
 
     let ps = dism_analyze_ps_command(&log, &err_log, &cancel_flag);
-    let status = std::process::Command::new("powershell")
+    let child = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps])
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
+        .spawn()
         .map_err(|e| format!("启动分析失败：{}", e))?;
+    let status = wait_child_with_log_progress(child, &log, on_progress)?;
 
     let code = status.code().unwrap_or(-1);
     if guard.was_cancelled() || code == DISM_ANALYZE_CANCELLED_EXIT {
@@ -1665,7 +1771,9 @@ pub fn deep_analyze() -> Result<DeepAnalyzeReport, String> {
 
 /// 执行 DISM /StartComponentCleanup：清理 Windows 更新的旧版本备份（WinSxS）。
 /// 与 deep_analyze 同一条已验证通道：提权 cmd + 日志重定向，同步等待 5~20 分钟。
-pub fn deep_clean() -> Result<DeepCleanReport, String> {
+pub fn deep_clean(
+    on_progress: impl FnMut(f64),
+) -> Result<DeepCleanReport, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -1679,11 +1787,15 @@ pub fn deep_clean() -> Result<DeepCleanReport, String> {
     let dism_args = "/Online /Cleanup-Image /StartComponentCleanup";
 
     let ps = dism_ps_command(dism_args, &log);
-    let status = std::process::Command::new("powershell")
+    let child = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps])
         .creation_flags(CREATE_NO_WINDOW)
-        .status()
+        .spawn()
         .map_err(|e| format!("启动清理失败：{}", e))?;
+    let status = wait_child_with_log_progress(child, &log, on_progress).map_err(|e| {
+        let _ = std::fs::remove_file(&log);
+        e
+    })?;
 
     let code = status.code().unwrap_or(-1);
     if code == UAC_CANCELLED_EXIT {
@@ -2029,6 +2141,36 @@ mod tests {
         assert!(dism_exit_hint(87).contains("5~10 分钟"));
         // 未知码不猜原因，只引导反馈
         assert!(dism_exit_hint(12345).contains("反馈给作者"));
+    }
+
+    #[test]
+    fn parse_dism_progress_extracts_latest_bracket_percent() {
+        assert_eq!(parse_dism_progress(b""), None);
+        assert_eq!(parse_dism_progress("部署映像服务和管理工具\n版本: 10.0".as_bytes()), None);
+        // 正文中的普通 % 不应被误当成进度条
+        assert_eq!(parse_dism_progress("空间占用 50% 提示".as_bytes()), None);
+        // \r 单行覆写进度应取最后一条
+        let cr_stream = b"Version: 10.0\r\n[===      6.0%          ]\r[============ 42.5%      ]\r[==========================100.0%==========================]";
+        assert_eq!(parse_dism_progress(cr_stream), Some(100.0));
+        let mid_stream = b"[===      6.0%          ]\r[========  18.5%         ]";
+        assert_eq!(parse_dism_progress(mid_stream), Some(18.5));
+        // UTF-16LE BOM 进度也能正确识别
+        let sample = "[========= 63.2%         ]\r\n";
+        let mut utf16 = vec![0xFF, 0xFE];
+        for u in sample.encode_utf16() {
+            utf16.extend_from_slice(&u.to_le_bytes());
+        }
+        assert_eq!(parse_dism_progress(&utf16), Some(63.2));
+    }
+
+    #[test]
+    fn read_dism_log_progress_handles_large_file_tail() {
+        let path = std::env::temp_dir().join(format!("diskbutler-dism-prog-{}.log", std::process::id()));
+        let mut data = vec![b'x'; 12000];
+        data.extend_from_slice(b"\r\n[=========== 77.5% ===========]\r\n");
+        std::fs::write(&path, &data).unwrap();
+        assert_eq!(read_dism_log_progress(&path), Some(77.5));
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

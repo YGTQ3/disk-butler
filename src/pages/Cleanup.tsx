@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { motion, AnimatePresence } from "framer-motion";
 import {
   Sparkles,
@@ -24,6 +25,7 @@ import {
   CleanupStats,
   DeepCleanReport,
   DeepAnalyzeReport,
+  DismProgress,
   SystemCleanReport,
   SystemAnalyzeReport,
   formatBytes,
@@ -91,6 +93,7 @@ export default function Cleanup() {
   const [deepNotice, setDeepNotice] = useState("");
   const [deepCancelling, setDeepCancelling] = useState(false);
   const [deepElapsed, setDeepElapsed] = useState(0); // DISM 分析/清理已用时（秒），心跳显示
+  const [deepProgress, setDeepProgress] = useState<number | null>(null);
   const [deepUpdatePending, setDeepUpdatePending] = useState(false);
   /** 深度清理完成后的结果弹窗（关闭后卡片内仍保留一行小结） */
   const [showDeepResult, setShowDeepResult] = useState(false);
@@ -308,11 +311,24 @@ export default function Cleanup() {
   useEffect(() => {
     if (deepPhase !== "analyzing" && deepPhase !== "running") {
       setDeepElapsed(0);
+      setDeepProgress(null);
       return;
     }
     setDeepElapsed(0);
+    setDeepProgress(null);
+    const expectedPhase = deepPhase === "analyzing" ? "analyze" : "clean";
+    let cancelled = false;
     const t = setInterval(() => setDeepElapsed((s) => s + 1), 1000);
-    return () => clearInterval(t);
+    const un = listen<DismProgress>("dism-progress", (e) => {
+      if (!cancelled && e.payload.phase === expectedPhase) {
+        setDeepProgress(e.payload.percent);
+      }
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(t);
+      void un.then((f) => f());
+    };
   }, [deepPhase]);
 
   useEffect(() => {
@@ -528,20 +544,33 @@ export default function Cleanup() {
                 {/* 分析中（0.8.0 DISM 体验批 #1 已用时心跳 + #2 诚实文案 + #3 卡住软阈值 + 只读分析中止） */}
                 {deepPhase === "analyzing" && (
                   <>
-                    <div className="mt-3 flex items-start gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
-                      <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-[var(--color-primary)]" />
-                      <span className="min-w-0 flex-1">
-                        正在分析中（只读，不做任何更改）……通常几分钟，系统更新积压多时会更久。
-                        <b className="text-[var(--color-text-main)]">已用时 {fmtElapsed(deepElapsed)}</b>
-                        。黑色终端窗口会自己关闭，请不要手动关它。
-                      </span>
-                      <button
-                        onClick={doCancelDeepAnalyze}
-                        disabled={deepCancelling}
-                        className="shrink-0 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
-                      >
-                        {deepCancelling ? "正在中止…" : "中止分析"}
-                      </button>
+                    <div className="mt-3 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                      <div className="flex items-start gap-2">
+                        <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-[var(--color-primary)]" />
+                        <span className="min-w-0 flex-1">
+                          正在分析中（只读，不做任何更改）……通常几分钟，系统更新积压多时会更久。
+                          <b className="text-[var(--color-text-main)]">
+                            已用时 {fmtElapsed(deepElapsed)}
+                            {deepProgress !== null ? ` · 进度 ${deepProgress.toFixed(1)}%` : ""}
+                          </b>
+                          。黑色终端窗口会自己关闭，请不要手动关它。
+                        </span>
+                        <button
+                          onClick={doCancelDeepAnalyze}
+                          disabled={deepCancelling}
+                          className="shrink-0 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                        >
+                          {deepCancelling ? "正在中止…" : "中止分析"}
+                        </button>
+                      </div>
+                      {deepProgress !== null && (
+                        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--color-line)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--color-primary)] transition-[width] duration-300"
+                            style={{ width: `${Math.min(100, Math.max(0, deepProgress))}%` }}
+                          />
+                        </div>
+                      )}
                     </div>
                     {deepElapsed >= DEEP_ANALYZE_STUCK_SEC && (
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-warn-bg-strong px-3.5 py-2.5 text-xs leading-relaxed text-warn-text">
@@ -609,13 +638,26 @@ export default function Cleanup() {
 
                 {deepPhase === "running" && (
                   <>
-                    <div className="mt-3 flex items-start gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
-                      <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-[var(--color-primary)]" />
-                      <span>
-                        正在清理系统组件……通常 5~20 分钟，视积压量可能更久。
-                        <b className="text-[var(--color-text-main)]">已用时 {fmtElapsed(deepElapsed)}</b>
-                        。进度窗口会自己关闭，请不要手动关它，也请勿关机。
-                      </span>
+                    <div className="mt-3 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                      <div className="flex items-start gap-2">
+                        <Loader2 size={14} className="mt-0.5 shrink-0 animate-spin text-[var(--color-primary)]" />
+                        <span className="min-w-0 flex-1">
+                          正在清理系统组件……通常 5~20 分钟，视积压量可能更久。
+                          <b className="text-[var(--color-text-main)]">
+                            已用时 {fmtElapsed(deepElapsed)}
+                            {deepProgress !== null ? ` · 进度 ${deepProgress.toFixed(1)}%` : ""}
+                          </b>
+                          。进度窗口会自己关闭，请不要手动关它，也请勿关机。
+                        </span>
+                      </div>
+                      {deepProgress !== null && (
+                        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-[var(--color-line)]">
+                          <div
+                            className="h-full rounded-full bg-[var(--color-primary)] transition-[width] duration-300"
+                            style={{ width: `${Math.min(100, Math.max(0, deepProgress))}%` }}
+                          />
+                        </div>
+                      )}
                     </div>
                     {deepElapsed >= DEEP_CLEAN_STUCK_SEC && (
                       <div className="mt-2 rounded-xl bg-warn-bg-strong px-3.5 py-2.5 text-xs leading-relaxed text-warn-text">

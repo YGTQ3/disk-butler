@@ -141,6 +141,11 @@ export interface DeepAnalyzeReport {
   cancelled?: boolean;
 }
 
+export interface DismProgress {
+  phase: "analyze" | "clean";
+  percent: number;
+}
+
 export interface ItemResult {
   id: string;
   name: string;

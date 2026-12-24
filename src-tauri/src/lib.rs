@@ -114,10 +114,21 @@ fn check_update_pending() -> bool {
 
 /// 高级：DISM 只读分析（需 UAC 授权，通常 1~4 分钟，不做任何更改）。
 #[tauri::command]
-async fn run_deep_analyze() -> Result<DeepAnalyzeReport, String> {
-    tauri::async_runtime::spawn_blocking(cleanup::deep_analyze)
-        .await
-        .map_err(|e| format!("分析任务失败：{}", e))?
+async fn run_deep_analyze(app: tauri::AppHandle) -> Result<DeepAnalyzeReport, String> {
+    use tauri::Emitter;
+    tauri::async_runtime::spawn_blocking(move || {
+        cleanup::deep_analyze(|percent| {
+            let _ = app.emit(
+                "dism-progress",
+                cleanup::DismProgress {
+                    phase: "analyze",
+                    percent,
+                },
+            );
+        })
+    })
+    .await
+    .map_err(|e| format!("分析任务失败：{}", e))?
 }
 
 /// 中止正在进行的只读 DISM 分析（不接受路径参数，写后端独占随机哨兵文件）。
@@ -129,8 +140,18 @@ fn cancel_deep_analyze() -> Result<bool, String> {
 /// 高级：系统深度清理（DISM 组件存储，需 UAC 授权，耗时 5~20 分钟）。
 #[tauri::command]
 async fn run_deep_clean(app: tauri::AppHandle) -> Result<DeepCleanReport, String> {
+    use tauri::Emitter;
     tauri::async_runtime::spawn_blocking(move || {
-        let r = cleanup::deep_clean()?;
+        let app_emit = app.clone();
+        let r = cleanup::deep_clean(|percent| {
+            let _ = app_emit.emit(
+                "dism-progress",
+                cleanup::DismProgress {
+                    phase: "clean",
+                    percent,
+                },
+            );
+        })?;
         stats::record(&app, r.freed);
         Ok(r)
     })
