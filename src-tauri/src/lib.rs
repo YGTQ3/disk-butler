@@ -35,11 +35,30 @@ fn get_drives() -> Vec<DriveInfo> {
 /// 空间洞察：只读盘点本地大模型文件（不删除）；结果落缓存供下次启动秒开。
 #[tauri::command]
 async fn scan_models(app: tauri::AppHandle) -> Result<models::ModelScan, String> {
-    let scan = tauri::async_runtime::spawn_blocking(models::scan_models)
+    let custom_dirs = models::load_custom_dirs(&app);
+    let scan = tauri::async_runtime::spawn_blocking(move || models::scan_models(&custom_dirs))
         .await
         .map_err(|e| format!("盘点模型失败：{}", e))?;
     space_cache::save(&app, "models", &scan);
     Ok(scan)
+}
+
+/// 读取模型管理用户自定义扫描目录。
+#[tauri::command]
+fn get_model_custom_dirs(app: tauri::AppHandle) -> Vec<String> {
+    models::load_custom_dirs(&app)
+}
+
+/// 添加模型管理自定义扫描目录（仅校验存在性与持久化，不改写目标目录）。
+#[tauri::command]
+fn add_model_custom_dir(app: tauri::AppHandle, path: String) -> Result<Vec<String>, String> {
+    models::add_custom_dir(&app, &path)
+}
+
+/// 移除模型管理自定义扫描目录。
+#[tauri::command]
+fn remove_model_custom_dir(app: tauri::AppHandle, path: String) -> Result<Vec<String>, String> {
+    models::remove_custom_dir(&app, &path)
 }
 
 /// 空间洞察：只读扫描各盘大文件（不删除）；结果落缓存供下次启动秒开。
@@ -476,6 +495,9 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         get_drives,
         scan_models,
+        get_model_custom_dirs,
+        add_model_custom_dir,
+        remove_model_custom_dir,
         scan_large_files,
         load_models_cache,
         load_large_files_cache,
@@ -517,6 +539,9 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         get_drives,
         scan_models,
+        get_model_custom_dirs,
+        add_model_custom_dir,
+        remove_model_custom_dir,
         scan_large_files,
         load_models_cache,
         load_large_files_cache,

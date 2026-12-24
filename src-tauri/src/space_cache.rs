@@ -18,7 +18,7 @@ pub struct SpaceCache<T> {
     pub data: T,
 }
 
-const SPACE_CACHE_VERSION: u32 = 1;
+const SPACE_CACHE_VERSION: u32 = 2;
 
 fn now_secs() -> u64 {
     SystemTime::now()
