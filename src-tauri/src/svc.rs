@@ -115,33 +115,74 @@ fn serve_client(client: File) {
         }
     };
 
-    if req["cmd"] != "scan" {
-        let _ = writeln!(writer, "{}", json!({"type":"error","message":"不支持的指令"}));
-        return;
-    }
+    let cmd = req["cmd"].as_str().unwrap_or_default();
     let root = req["root"].as_str().unwrap_or_default().to_string();
 
-    // 扫描并流式推进度（阶段变化立即推，同阶段内节流；客户端中途断开则静默忽略写失败，扫描继续跑完）
+    // 扫描并流式推进度（阶段变化立即推，同阶段内节流；客户端中途断开则静默忽略写失败）
     let mut last_emit = Instant::now() - PROGRESS_INTERVAL;
     let mut last_phase = String::new();
-    let result = mft_scan::scan_mft(&root, |files, bytes, percent, phase| {
-        if phase != last_phase || last_emit.elapsed() >= PROGRESS_INTERVAL {
-            last_phase = phase.to_string();
-            last_emit = Instant::now();
-            let _ = writeln!(
-                writer,
-                "{}",
-                json!({"type":"progress","filesScanned":files,"bytesScanned":bytes,"percent":percent,"phase":phase})
-            );
-        }
-    });
 
-    let final_msg = match result {
-        Ok(tree) => json!({"type":"done","tree":tree}),
-        Err(e) => json!({"type":"error","message":e}),
-    };
-    let _ = writeln!(writer, "{}", final_msg);
-    let _ = writer.flush();
+    match cmd {
+        "scan" => {
+            let result = mft_scan::scan_mft(&root, |files, bytes, percent, phase| {
+                if phase != last_phase || last_emit.elapsed() >= PROGRESS_INTERVAL {
+                    last_phase = phase.to_string();
+                    last_emit = Instant::now();
+                    let _ = writeln!(
+                        writer,
+                        "{}",
+                        json!({"type":"progress","filesScanned":files,"bytesScanned":bytes,"percent":percent,"phase":phase})
+                    );
+                }
+            });
+            let final_msg = match result {
+                Ok(tree) => json!({"type":"done","tree":tree}),
+                Err(e) => json!({"type":"error","message":e}),
+            };
+            let _ = writeln!(writer, "{}", final_msg);
+            let _ = writer.flush();
+        }
+        "large_files" => {
+            let min_size = req["minSize"]
+                .as_u64()
+                .unwrap_or(500 * 1024 * 1024)
+                .clamp(50 * 1024 * 1024, 10_240 * 1024 * 1024);
+            let top_n = (req["topN"].as_u64().unwrap_or(100) as usize).clamp(1, 500);
+            let client_cancel = AtomicBool::new(false);
+            let result = mft_scan::scan_large_files_mft(
+                &root,
+                min_size,
+                top_n,
+                Some(&client_cancel),
+                |files, bytes, percent, phase| {
+                    if phase != last_phase || last_emit.elapsed() >= PROGRESS_INTERVAL {
+                        last_phase = phase.to_string();
+                        last_emit = Instant::now();
+                        if writeln!(
+                            writer,
+                            "{}",
+                            json!({"type":"progress","filesScanned":files,"bytesScanned":bytes,"percent":percent,"phase":phase})
+                        )
+                        .is_err()
+                        {
+                            client_cancel.store(true, Ordering::Relaxed);
+                        }
+                    }
+                },
+            );
+            if !client_cancel.load(Ordering::Relaxed) {
+                let final_msg = match result {
+                    Ok(res) => json!({"type":"done","result":res}),
+                    Err(e) => json!({"type":"error","message":e}),
+                };
+                let _ = writeln!(writer, "{}", final_msg);
+                let _ = writer.flush();
+            }
+        }
+        _ => {
+            let _ = writeln!(writer, "{}", json!({"type":"error","message":"不支持的指令"}));
+        }
+    }
 }
 
 /// 管道服务主循环：顺序接待客户端，直到 stop 置位（run-console 调试模式用）。

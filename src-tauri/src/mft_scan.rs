@@ -452,6 +452,247 @@ pub fn scan_mft<F: FnMut(u64, u64, f32, &str)>(
     Ok(build_tree(&rec, &index, &resolve, ROOT_RECORD, root_norm.clone(), &root_norm, 0))
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MftLargeFilesResult {
+    pub entries: Vec<crate::large_files::LargeFile>,
+    pub total_size: u64,
+    pub matched_count: u64,
+    pub scanned_files: u64,
+}
+
+fn reconstruct_path(
+    mft: &Mft,
+    root_norm: &str,
+    parent_rec: u64,
+    file_name: &str,
+    dir_cache: &mut std::collections::HashMap<u64, Option<(u64, String)>>,
+) -> Option<(String, Vec<String>)> {
+    let mut anc_dirs: Vec<String> = Vec::new();
+    let mut cur = parent_rec;
+    for _ in 0..MAX_PARENT_DEPTH {
+        if cur == ROOT_RECORD {
+            anc_dirs.reverse();
+            let mut full = String::from(root_norm);
+            for d in &anc_dirs {
+                full.push_str(d);
+                full.push('\\');
+            }
+            full.push_str(file_name);
+            return Some((full, anc_dirs));
+        }
+        let info = dir_cache
+            .entry(cur)
+            .or_insert_with(|| {
+                let rec = mft.record(cur)?;
+                if !rec.is_used() || !rec.is_directory() {
+                    return None;
+                }
+                let n = rec.best_name()?;
+                Some((n.parent_number(), n.to_string()))
+            })
+            .clone()?;
+        if info.0 == cur {
+            return None; // 防环
+        }
+        anc_dirs.push(info.1);
+        cur = info.0;
+    }
+    None
+}
+
+fn should_keep_mft_large_file(full_path: &str, anc_dirs: &[String], file_name: &str) -> bool {
+    if crate::large_files::is_system_file(file_name) {
+        return false;
+    }
+    if anc_dirs.iter().any(|d| d.starts_with('$')) {
+        return false;
+    }
+    let skipped: Vec<&str> = anc_dirs
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|d| crate::large_files::skip_dir_name(d))
+        .collect();
+    if skipped.is_empty() {
+        return true;
+    }
+    // 仅当被跳过的祖先目录全部都是 AppData 时，才允许 WSL / Docker 虚拟磁盘例外放行
+    if skipped.iter().all(|d| d.eq_ignore_ascii_case("appdata")) {
+        return crate::large_files::is_appdata_virtual_disk_exception(std::path::Path::new(
+            full_path,
+        ));
+    }
+    false
+}
+
+/// MFT 秒级大文件扫描：并行过滤出 >= min_size 的候选文件，再按需重建父路径并应用与 jwalk 一致的过滤口径。
+pub fn scan_large_files_mft<F: FnMut(u64, u64, f32, &str)>(
+    root: &str,
+    min_size: u64,
+    top_n: usize,
+    cancel: Option<&AtomicBool>,
+    mut progress: F,
+) -> Result<MftLargeFilesResult, String> {
+    let (letter, root_norm) = parse_root(root)?;
+    let drive_str = letter.to_string();
+    progress(0, 0, 0.0, "正在载入文件表");
+    let volume = Volume::new(format!("\\\\.\\{}:", letter))
+        .map_err(|e| format!("打开卷失败（需要管理员权限）：{:?}", e))?;
+    let mft = Mft::new(volume).map_err(|e| format!("读取 MFT 失败：{:?}", e))?;
+
+    let cap = mft.record_count() as usize;
+    let files_cnt = AtomicU64::new(0);
+    let bytes_cnt = AtomicU64::new(0);
+    let recs_done = AtomicU64::new(0);
+    let finished = AtomicBool::new(false);
+
+    struct RawCandidate {
+        parent: u64,
+        size: u64,
+        name: String,
+    }
+
+    let chunks = (cap + PAR_CHUNK - 1) / PAR_CHUNK;
+    let mut candidates: Vec<RawCandidate> = Vec::new();
+
+    std::thread::scope(|s| {
+        let worker = s.spawn(|| {
+            let chunk_hits: Vec<Vec<RawCandidate>> = (0..chunks)
+                .into_par_iter()
+                .map(|chunk_no| {
+                    let mut local_hits = Vec::new();
+                    if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+                        return local_hits;
+                    }
+                    let start = chunk_no * PAR_CHUNK;
+                    let end = (start + PAR_CHUNK).min(cap);
+                    let mut local_files = 0u64;
+                    let mut local_bytes = 0u64;
+                    for idx in start..end {
+                        let number = idx as u64;
+                        if number < FIRST_NORMAL_RECORD || !mft.is_allocated(number) {
+                            continue;
+                        }
+                        let Some(f) = mft.record(number) else {
+                            continue;
+                        };
+                        if !f.is_used() || f.is_extension() || f.is_directory() {
+                            continue;
+                        }
+                        let size = f
+                            .data_streams()
+                            .find(|ds| ds.name.is_none())
+                            .map(|ds| ds.size)
+                            .unwrap_or(0);
+                        local_files += 1;
+                        local_bytes += size;
+                        if size >= min_size {
+                            if let Some(bn) = f.best_name() {
+                                local_hits.push(RawCandidate {
+                                    parent: bn.parent_number(),
+                                    size,
+                                    name: bn.to_string(),
+                                });
+                            }
+                        }
+                    }
+                    files_cnt.fetch_add(local_files, Ordering::Relaxed);
+                    bytes_cnt.fetch_add(local_bytes, Ordering::Relaxed);
+                    recs_done.fetch_add((end - start) as u64, Ordering::Relaxed);
+                    local_hits
+                })
+                .collect();
+            finished.store(true, Ordering::SeqCst);
+            chunk_hits
+        });
+
+        while !finished.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            progress(
+                files_cnt.load(Ordering::Relaxed),
+                bytes_cnt.load(Ordering::Relaxed),
+                (recs_done.load(Ordering::Relaxed) as f32 / cap.max(1) as f32) * 100.0,
+                "正在筛选大文件",
+            );
+        }
+        if let Ok(parts) = worker.join() {
+            for p in parts {
+                candidates.extend(p);
+            }
+        }
+    });
+
+    let scanned_files = files_cnt.load(Ordering::Relaxed);
+    let scanned_bytes = bytes_cnt.load(Ordering::Relaxed);
+    if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+        return Ok(MftLargeFilesResult {
+            entries: Vec::new(),
+            total_size: 0,
+            matched_count: 0,
+            scanned_files,
+        });
+    }
+
+    progress(scanned_files, scanned_bytes, 100.0, "正在整理路径");
+
+    let mut dir_cache = std::collections::HashMap::new();
+    let mut entries = Vec::new();
+    let mut total_size = 0u64;
+    let mut matched_count = 0u64;
+
+    for cand in candidates {
+        if cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false) {
+            break;
+        }
+        let Some((full_path, anc_dirs)) =
+            reconstruct_path(&mft, &root_norm, cand.parent, &cand.name, &mut dir_cache)
+        else {
+            continue;
+        };
+        if !should_keep_mft_large_file(&full_path, &anc_dirs, &cand.name) {
+            continue;
+        }
+        let p = std::path::Path::new(&full_path);
+        let modified = match std::fs::symlink_metadata(p) {
+            Ok(m) => {
+                if m.file_type().is_symlink() {
+                    continue;
+                }
+                m.modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0)
+            }
+            Err(_) => 0,
+        };
+        let ext = p
+            .extension()
+            .map(|x| x.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        matched_count += 1;
+        total_size += cand.size;
+        entries.push(crate::large_files::LargeFile {
+            name: cand.name,
+            path: full_path,
+            size: cand.size,
+            modified,
+            drive: drive_str.clone(),
+            kind: crate::large_files::kind_of(&ext).to_string(),
+        });
+    }
+
+    entries.sort_by(|a, b| b.size.cmp(&a.size));
+    entries.truncate(top_n);
+
+    Ok(MftLargeFilesResult {
+        entries,
+        total_size,
+        matched_count,
+        scanned_files,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -517,6 +758,43 @@ mod tests {
         let index = aggregate(&rec);
         let tree = build_tree(&rec, &index, &test_resolver, ROOT_RECORD, "C:\\".into(), "C:\\", 0);
         assert!(tree.size > 0 && !tree.children.is_empty());
+    }
+
+    #[test]
+    fn should_keep_mft_large_file_matches_jwalk_rules() {
+        assert!(should_keep_mft_large_file(
+            r"D:\Videos\movie.mkv",
+            &["Videos".into()],
+            "movie.mkv"
+        ));
+        assert!(!should_keep_mft_large_file(
+            r"C:\pagefile.sys",
+            &[],
+            "pagefile.sys"
+        ));
+        assert!(!should_keep_mft_large_file(
+            r"C:\Windows\System32\big.dat",
+            &["Windows".into(), "System32".into()],
+            "big.dat"
+        ));
+        assert!(!should_keep_mft_large_file(
+            r"C:\Users\me\AppData\Local\App\cache.bin",
+            &["Users".into(), "me".into(), "AppData".into(), "Local".into(), "App".into()],
+            "cache.bin"
+        ));
+        assert!(should_keep_mft_large_file(
+            r"C:\Users\me\AppData\Local\Packages\Ubuntu\LocalState\ext4.vhdx",
+            &[
+                "Users".into(),
+                "me".into(),
+                "AppData".into(),
+                "Local".into(),
+                "Packages".into(),
+                "Ubuntu".into(),
+                "LocalState".into()
+            ],
+            "ext4.vhdx"
+        ));
     }
 
     #[test]

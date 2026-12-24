@@ -426,7 +426,69 @@ fn scan_drive_jwalk(
     }
 }
 
-/// 盘点指定盘符（或全部盘符）下 >= 阈值 的用户数据大文件。只读，支持取消。
+fn try_scan_drive_mft(
+    drive_letter: &str,
+    mount_point: &str,
+    min_size: u64,
+    top_n: usize,
+    cancel: &AtomicBool,
+    app: Option<&AppHandle>,
+) -> Option<DriveScanResult> {
+    if !crate::scan::is_ntfs_drive_root(mount_point) {
+        return None;
+    }
+    let emit = |files: u64, bytes: u64, phase: &str, done: bool| {
+        if let Some(app) = app {
+            let _ = app.emit(
+                "large-files-progress",
+                LargeFilesProgress {
+                    drive: drive_letter.to_string(),
+                    files_scanned: files,
+                    bytes_scanned: bytes,
+                    current_path: phase.to_string(),
+                    engine: "mft".to_string(),
+                    done,
+                },
+            );
+        }
+    };
+
+    // 1. 优先经后台只读服务（普通权限也能秒扫；若为老版服务或未安装则自动回退）
+    let res = crate::svc_client::scan_large_files_via_service(
+        mount_point,
+        min_size,
+        top_n,
+        cancel,
+        |f, b, _p, ph| emit(f, b, ph, false),
+    )
+    .or_else(|_| {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
+        // 2. 回退本进程直读（主程序已以管理员身份运行时可直接秒扫）
+        crate::mft_scan::scan_large_files_mft(
+            mount_point,
+            min_size,
+            top_n,
+            Some(cancel),
+            |f, b, _p, ph| emit(f, b, ph, false),
+        )
+    })
+    .ok()?;
+
+    if cancel.load(Ordering::Relaxed) {
+        return None;
+    }
+    emit(res.scanned_files, res.total_size, "扫描完成", true);
+    Some(DriveScanResult {
+        entries: res.entries,
+        total_size: res.total_size,
+        matched_count: res.matched_count,
+        scanned_files: res.scanned_files,
+    })
+}
+
+/// 盘点指定盘符（或全部盘符）下 >= 阈值 的用户数据大文件。只读，支持取消与 MFT 秒级加速。
 pub fn scan_large_files(
     app: Option<&AppHandle>,
     target_drives: Option<Vec<String>>,
@@ -476,20 +538,38 @@ pub fn scan_large_files(
     let mut matched_count = 0u64;
     let mut scanned_files = 0u64;
     let mut scanned_drives: Vec<String> = Vec::new();
+    let mut used_mft = false;
+    let mut used_jwalk = false;
 
     for d in &drives {
         if cancel.load(Ordering::Relaxed) {
             break;
         }
         scanned_drives.push(d.letter.clone());
-        let res = scan_drive_jwalk(
+        let res = if let Some(mft_res) = try_scan_drive_mft(
             &d.letter,
             &d.mount_point,
             min_size,
             per_drive_top,
             &cancel,
             app,
-        );
+        ) {
+            used_mft = true;
+            mft_res
+        } else {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            used_jwalk = true;
+            scan_drive_jwalk(
+                &d.letter,
+                &d.mount_point,
+                min_size,
+                per_drive_top,
+                &cancel,
+                app,
+            )
+        };
         total_size += res.total_size;
         matched_count += res.matched_count;
         scanned_files += res.scanned_files;
@@ -498,6 +578,13 @@ pub fn scan_large_files(
 
     let cancelled = cancel.load(Ordering::Relaxed);
     all.sort_by(|a, b| b.size.cmp(&a.size));
+
+    let engine = match (used_mft, used_jwalk) {
+        (true, false) => "mft",
+        (false, true) => "jwalk",
+        (true, true) => "hybrid",
+        (false, false) => "jwalk",
+    };
 
     Ok(LargeFilesScan {
         entries: all,
@@ -517,7 +604,7 @@ pub fn scan_large_files(
         ],
         min_size,
         scanned_drives,
-        engine: "jwalk".to_string(),
+        engine: engine.to_string(),
         cancelled,
     })
 }

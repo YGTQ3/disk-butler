@@ -374,7 +374,7 @@ fn build_tree(index: &SizeIndex, dir: &Path, depth: usize) -> TreeNode {
 }
 
 /// 盘符根目录（如 "C:\\"）且文件系统为 NTFS 时，才能走 MFT 直读。
-fn is_ntfs_drive_root(root: &str) -> bool {
+pub(crate) fn is_ntfs_drive_root(root: &str) -> bool {
     if !is_drive_root(root) {
         return false;
     }

@@ -134,3 +134,53 @@ pub fn scan_via_service<F: FnMut(u64, u64, f32, &str)>(
     }
     Err("服务连接中断".to_string())
 }
+
+/// 通过后台服务执行 MFT 大文件扫描。老版服务不认识 `large_files` 指令或服务不可用时返回 Err，由调用方自动回退。
+pub fn scan_large_files_via_service<F: FnMut(u64, u64, f32, &str)>(
+    root: &str,
+    min_size: u64,
+    top_n: usize,
+    cancel: &std::sync::atomic::AtomicBool,
+    mut progress: F,
+) -> Result<crate::mft_scan::MftLargeFilesResult, String> {
+    use std::sync::atomic::Ordering;
+    let mut pipe = open_pipe_on_demand()?;
+
+    writeln!(
+        pipe,
+        "{}",
+        json!({"cmd": "large_files", "root": root, "minSize": min_size, "topN": top_n})
+    )
+    .map_err(|e| format!("发送大文件扫描请求失败：{}", e))?;
+    pipe.flush().ok();
+
+    let reader = BufReader::new(pipe);
+    for line in reader.lines() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("cancelled".to_string());
+        }
+        let line = line.map_err(|e| format!("读取服务响应失败：{}", e))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let msg: serde_json::Value =
+            serde_json::from_str(&line).map_err(|e| format!("服务响应格式错误：{}", e))?;
+        match msg["type"].as_str() {
+            Some("progress") => progress(
+                msg["filesScanned"].as_u64().unwrap_or(0),
+                msg["bytesScanned"].as_u64().unwrap_or(0),
+                msg["percent"].as_f64().unwrap_or(0.0) as f32,
+                msg["phase"].as_str().unwrap_or(""),
+            ),
+            Some("done") => {
+                return serde_json::from_value(msg["result"].clone())
+                    .map_err(|e| format!("解析大文件扫描结果失败：{}", e));
+            }
+            Some("error") => {
+                return Err(msg["message"].as_str().unwrap_or("服务扫描失败").to_string());
+            }
+            _ => {}
+        }
+    }
+    Err("服务连接中断".to_string())
+}
