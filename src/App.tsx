@@ -24,7 +24,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: "insight", label: "磁盘透视", icon: <HardDrive size={20} />, ready: true },
-  { id: "models", label: "模型管理", icon: <Boxes size={20} />, ready: true },
+  { id: "models", label: "模型管理", icon: <Boxes size={20} />, ready: false },
   { id: "clean", label: "一键清理", icon: <Sparkles size={20} />, ready: true },
   { id: "startup", label: "启动管理", icon: <Rocket size={20} />, ready: true },
   { id: "memory", label: "内存体检", icon: <Cpu size={20} />, ready: true },
@@ -42,6 +42,7 @@ function App() {
   const [showContribute, setShowContribute] = useState(false);
 
   function go(id: PageId) {
+    if (!NAV_ITEMS.find((item) => item.id === id)?.ready) return;
     setVisited((prev) => {
       if (prev.has(id)) return prev;
       const next = new Set(prev);
@@ -88,7 +89,7 @@ function App() {
                 <span className="flex-1">{item.label}</span>
                 {!item.ready && (
                   <span className="rounded-full bg-[var(--color-bg)] px-2 py-0.5 text-[10px] text-[var(--color-text-secondary)]">
-                    即将推出
+                    规划中
                   </span>
                 )}
               </button>
@@ -118,7 +119,7 @@ function App() {
         </div>
 
         <div className="px-5 pb-4 text-[11px] leading-relaxed text-[var(--color-text-secondary)]">
-          v{__APP_VERSION__} · 透视 / 模型 / 清理 / 启动 / 内存
+          v{__APP_VERSION__} · 透视 / 清理 / 启动 / 内存
           <br />
           所有操作都会先告诉你“这是什么”
         </div>
