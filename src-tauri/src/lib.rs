@@ -61,17 +61,29 @@ fn remove_model_custom_dir(app: tauri::AppHandle, path: String) -> Result<Vec<St
     models::remove_custom_dir(&app, &path)
 }
 
-/// 空间洞察：只读扫描各盘大文件（不删除）；结果落缓存供下次启动秒开。
+/// 空间洞察：只读扫描各盘大文件（不删除）；支持选盘、阈值与取消；完成时落缓存。
 #[tauri::command]
-async fn scan_large_files(app: tauri::AppHandle) -> Result<large_files::LargeFilesScan, String> {
+async fn scan_large_files(
+    app: tauri::AppHandle,
+    drives: Option<Vec<String>>,
+    min_size_mb: Option<u64>,
+) -> Result<large_files::LargeFilesScan, String> {
     let scan_app = app.clone();
     let scan = tauri::async_runtime::spawn_blocking(move || {
-        large_files::scan_large_files(Some(&scan_app))
+        large_files::scan_large_files(Some(&scan_app), drives, min_size_mb)
     })
     .await
-    .map_err(|e| format!("扫描大文件失败：{}", e))?;
-    space_cache::save(&app, "large-files", &scan);
+    .map_err(|e| format!("扫描大文件失败：{}", e))??;
+    if !scan.cancelled {
+        space_cache::save(&app, "large-files", &scan);
+    }
     Ok(scan)
+}
+
+/// 取消正在进行的大文件扫描。
+#[tauri::command]
+fn cancel_large_files_scan() -> bool {
+    large_files::cancel_scan()
 }
 
 /// 读取模型管理上次扫描缓存（无则 None）。
@@ -499,6 +511,7 @@ pub fn run() {
         add_model_custom_dir,
         remove_model_custom_dir,
         scan_large_files,
+        cancel_large_files_scan,
         load_models_cache,
         load_large_files_cache,
         scan_drive,
@@ -543,6 +556,7 @@ pub fn run() {
         add_model_custom_dir,
         remove_model_custom_dir,
         scan_large_files,
+        cancel_large_files_scan,
         load_models_cache,
         load_large_files_cache,
         scan_drive,
