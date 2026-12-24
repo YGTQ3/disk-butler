@@ -1,4 +1,4 @@
-import { Folder, File, Info, FolderOpen } from "lucide-react";
+import { Folder, File, Info, FolderOpen, Settings } from "lucide-react";
 import {
   TreeNode,
   CATEGORY_COLOR,
@@ -6,7 +6,28 @@ import {
   SAFETY_META,
   formatBytes,
   openInExplorer,
+  openSystemSettings,
 } from "../types";
+
+type SystemSettingsKind = "hibernation" | "virtual_memory";
+
+const SYSTEM_FILE_SETTINGS: Record<
+  string,
+  { kind: SystemSettingsKind; label: string; hint: string }
+> = {
+  "hiberfil.sys": {
+    kind: "hibernation",
+    label: "打开电源选项",
+    hint: "关闭休眠：选择电源按钮的功能 → 更改当前不可用的设置",
+  },
+  "pagefile.sys": {
+    kind: "virtual_memory",
+    label: "打开虚拟内存设置",
+    hint: "会打开 Windows 的虚拟内存对话框，可能先弹 UAC",
+  },
+};
+
+const ROOT_SYSTEM_FILE = /^[a-zA-Z]:\\(hiberfil|pagefile|swapfile)\.sys$/i;
 
 interface Props {
   node: TreeNode | null;
@@ -30,6 +51,15 @@ export default function DetailPanel({ node, rootSize }: Props) {
 
   const safety = SAFETY_META[node.safety];
   const percent = rootSize > 0 ? ((node.size / rootSize) * 100).toFixed(1) : "0";
+  const isKnownSystemFile =
+    !node.isDir &&
+    ROOT_SYSTEM_FILE.test(node.path) &&
+    node.category === "systemFile" &&
+    node.safety === "keep" &&
+    !node.friendlyName.includes("历史遗留");
+  const fileName = node.name.toLowerCase();
+  const settings = isKnownSystemFile ? SYSTEM_FILE_SETTINGS[fileName] : undefined;
+  const isSwapfile = isKnownSystemFile && fileName === "swapfile.sys";
 
   return (
     <div className="flex h-full flex-col gap-4 p-5">
@@ -79,6 +109,32 @@ export default function DetailPanel({ node, rootSize }: Props) {
         </div>
         <p className="text-sm leading-relaxed">{node.description}</p>
       </div>
+
+      {/* 系统文件：只跳转到 Windows 自带的修改位置，不代改 */}
+      {(settings || isSwapfile) && (
+        <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] p-3">
+          <div className="text-xs font-medium text-[var(--color-text-secondary)]">改哪里？</div>
+          {settings ? (
+            <>
+              <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                {settings.hint}
+              </p>
+              <button
+                onClick={() => void openSystemSettings(settings.kind)}
+                title="打开 Windows 自带的设置界面，程序不会替你修改"
+                className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-2 text-xs font-medium text-[var(--color-primary-dark)] transition-colors hover:bg-[var(--color-bg)]"
+              >
+                <Settings size={14} />
+                {settings.label}
+              </button>
+            </>
+          ) : (
+            <p className="mt-1 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+              由系统自动管理，没有独立开关。
+            </p>
+          )}
+        </div>
+      )}
 
       {/* 路径 */}
       <div className="mt-auto">

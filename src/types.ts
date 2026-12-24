@@ -1,5 +1,6 @@
 /** 与 Rust 端 serde 序列化结构一一对应的类型定义 */
 
+import { invoke } from "@tauri-apps/api/core";
 import { openPath, revealItemInDir } from "@tauri-apps/plugin-opener";
 
 export type Category =
@@ -249,6 +250,17 @@ export async function openInExplorer(path: string, isDir: boolean): Promise<void
     }
   } catch (e) {
     alert(`没能打开这个位置：\n${path}\n\n原因：${String(e)}`);
+  }
+}
+
+/** 打开系统文件对应的 Windows 修改位置（只读跳转，不提权）。 */
+export async function openSystemSettings(
+  kind: "hibernation" | "virtual_memory",
+): Promise<void> {
+  try {
+    await invoke("open_system_settings", { kind });
+  } catch (e) {
+    alert(`没能打开系统设置：\n${String(e)}`);
   }
 }
 

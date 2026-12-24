@@ -295,6 +295,75 @@ fn open_apps_settings() -> Result<(), String> {
         .map_err(|e| format!("打开设置失败：{}", e))
 }
 
+/// 系统文件修改入口：只接受白名单 kind，返回固定的 System32 组件与参数。
+fn system_settings_target(
+    kind: &str,
+    system_root: &std::path::Path,
+) -> Result<(std::path::PathBuf, &'static str), String> {
+    let system32 = system_root.join("System32");
+    match kind {
+        "hibernation" => Ok((system32.join("control.exe"), "powercfg.cpl")),
+        "virtual_memory" => Ok((system32.join("SystemPropertiesPerformance.exe"), "/pagefile")),
+        _ => Err("不支持的设置入口".into()),
+    }
+}
+
+/// 打开系统文件对应的 Windows 修改位置（只读跳转，不代改）。
+/// 走后台线程：pagefile 入口会等用户处理 UAC，不能阻塞 UI。
+#[tauri::command]
+async fn open_system_settings(kind: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_system_settings_blocking(&kind))
+        .await
+        .map_err(|e| format!("打开系统设置失败：{e}"))?
+}
+
+fn open_system_settings_blocking(kind: &str) -> Result<(), String> {
+    let system_root = std::env::var_os("SystemRoot").ok_or("找不到系统目录")?;
+    let (program, arg) = system_settings_target(kind, std::path::Path::new(&system_root))?;
+    if !program.is_file() {
+        return Err("系统里没找到这个设置入口".into());
+    }
+    match kind {
+        // Power Options 是 asInvoker，直接拉起即可，不弹 UAC。
+        "hibernation" => std::process::Command::new(program)
+            .arg(arg)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("没能打开系统设置：{e}")),
+        // SystemPropertiesPerformance 是 highestAvailable，CreateProcess 会报 740；
+        // 必须走 ShellExecute，让 Windows 自己弹 UAC，用户可取消。
+        "virtual_memory" => shell_execute(&program, arg),
+        _ => Err("不支持的设置入口".into()),
+    }
+}
+
+fn shell_execute(program: &std::path::Path, arg: &str) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+    let verb: Vec<u16> = "open\0".encode_utf16().collect();
+    let file: Vec<u16> = program.as_os_str().encode_wide().chain(Some(0)).collect();
+    let params: Vec<u16> = format!("{arg}\0").encode_utf16().collect();
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    } as isize;
+    if result <= 32 {
+        return Err(match result {
+            5 => "需要管理员权限，已取消".into(),
+            code => format!("没能打开系统设置（错误码 {code}）"),
+        });
+    }
+    Ok(())
+}
+
 /// 停止某软件的后台服务与进程（提权，破占用/自我保护）。后端据 id 重读安装目录，不信任前端直传路径。
 #[cfg(feature_bloatware)]
 #[tauri::command]
@@ -396,6 +465,7 @@ pub fn run() {
         scan_service_available,
         repair_scan_service,
         open_apps_settings,
+        open_system_settings,
         set_always_on_top,
         scan_bloatware,
         uninstall_software,
@@ -434,10 +504,34 @@ pub fn run() {
         scan_service_available,
         repair_scan_service,
         open_apps_settings,
+        open_system_settings,
         set_always_on_top
     ]);
 
     builder
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::system_settings_target;
+
+    #[test]
+    fn system_settings_target_is_whitelisted() {
+        let root = std::path::Path::new(r"C:\Windows");
+
+        let (program, arg) = system_settings_target("hibernation", root).unwrap();
+        assert_eq!(program, root.join("System32").join("control.exe"));
+        assert_eq!(arg, "powercfg.cpl");
+
+        let (program, arg) = system_settings_target("virtual_memory", root).unwrap();
+        assert_eq!(
+            program,
+            root.join("System32").join("SystemPropertiesPerformance.exe")
+        );
+        assert_eq!(arg, "/pagefile");
+
+        assert!(system_settings_target("other", root).is_err());
+    }
 }
