@@ -3,35 +3,95 @@
 
 !include WinVer.nsh
 
-; 读 PE 头判 exe 位深：${WV2_IS64} <exe路径> <输出寄存器>（1=x64，0=x86/读不了）
-!macro WV2_IS64 UN WV2P OUT
-  StrCpy ${OUT} 0
+!macro WV2_ARCH UN WV2P OUT
+  StrCpy ${OUT} "unknown"
+  ; NSIS 文件读取成功不会清除先前的错误标志。
+  ClearErrors
   FileOpen $8 "${WV2P}" r
   IfErrors wv2pe_done_${UN}
-  FileSeek $8 0x3C SET
   FileReadByte $8 $7
-  FileSeek $8 0x3D SET
+  FileReadByte $8 $9
+  IfErrors wv2pe_close_${UN}
+  IntOp $9 $9 << 8
+  IntOp $7 $7 + $9
+  IntCmp $7 0x5A4D 0 wv2pe_close_${UN} wv2pe_close_${UN}
+  ClearErrors
+  FileSeek $8 0x3C SET
+  IfErrors wv2pe_close_${UN}
+  FileReadByte $8 $7
   FileReadByte $8 $9
   IntOp $9 $9 << 8
   IntOp $7 $7 + $9
-  FileSeek $8 0x3E SET
   FileReadByte $8 $9
   IntOp $9 $9 << 16
   IntOp $7 $7 + $9
-  FileSeek $8 0x3F SET
   FileReadByte $8 $9
+  IfErrors wv2pe_close_${UN}
   IntOp $9 $9 << 24
-  IntOp $7 $7 + $9   ; e_lfanew 是 4 字节小端 DWORD，少读会把 PE 头位置算错
-  IntOp $7 $7 + 4    ; PE 签名 4 字节，Machine 字段紧随其后
+  IntOp $7 $7 + $9
+  ClearErrors
   FileSeek $8 $7 SET
-  FileReadByte $8 $7 ; Machine 低字节（读后位置自动后移）
-  FileReadByte $8 $9 ; Machine 高字节
+  IfErrors wv2pe_close_${UN}
+  FileReadByte $8 $7
+  FileReadByte $8 $9
+  IfErrors wv2pe_close_${UN}
   IntOp $9 $9 << 8
-  IntOp $7 $7 + $9   ; Machine 字段（小端）
-  IntCmp $7 0x8664 0 wv2pe_done_${UN} wv2pe_done_${UN}
-  StrCpy ${OUT} 1
+  IntOp $7 $7 + $9
+  IntCmp $7 0x4550 0 wv2pe_close_${UN} wv2pe_close_${UN}
+  FileReadByte $8 $7
+  FileReadByte $8 $9
+  IfErrors wv2pe_close_${UN}
+  IntCmp $7 0 0 wv2pe_close_${UN} wv2pe_close_${UN}
+  IntCmp $9 0 0 wv2pe_close_${UN} wv2pe_close_${UN}
+  FileReadByte $8 $7
+  FileReadByte $8 $9
+  IfErrors wv2pe_close_${UN}
+  IntOp $9 $9 << 8
+  IntOp $7 $7 + $9
+  IntCmp $7 0x8664 wv2pe_x64_${UN}
+  IntCmp $7 0x014C wv2pe_x86_${UN} wv2pe_close_${UN} wv2pe_close_${UN}
+  wv2pe_x64_${UN}:
+    StrCpy ${OUT} "x64"
+    Goto wv2pe_close_${UN}
+  wv2pe_x86_${UN}:
+    StrCpy ${OUT} "x86"
+  wv2pe_close_${UN}:
+    FileClose $8
   wv2pe_done_${UN}:
-  FileClose $8
+    ClearErrors
+!macroend
+
+!macro WV2_SCAN UN ROOT
+  StrCmp $3 "x64" wv2scan_done_${UN}
+  ClearErrors
+  FindFirst $5 $6 "${ROOT}\*"
+  IfErrors wv2scan_done_${UN}
+  wv2scan_loop_${UN}:
+    StrCmp $6 "" wv2scan_close_${UN}
+    StrCmp $6 "." wv2scan_next_${UN}
+    StrCmp $6 ".." wv2scan_next_${UN}
+    IfFileExists "${ROOT}\$6\msedgewebview2.exe" 0 wv2scan_legacy_${UN}
+    !insertmacro WV2_ARCH ${UN}_FLAT "${ROOT}\$6\msedgewebview2.exe" $R9
+    StrCmp $R9 "x64" wv2scan_x64_${UN}
+    StrCmp $R9 "x86" 0 wv2scan_legacy_${UN}
+    StrCpy $3 "x86"
+  wv2scan_legacy_${UN}:
+    IfFileExists "${ROOT}\$6\EBWebView\x64\msedgewebview2.exe" 0 wv2scan_next_${UN}
+    !insertmacro WV2_ARCH ${UN}_LEGACY "${ROOT}\$6\EBWebView\x64\msedgewebview2.exe" $R9
+    StrCmp $R9 "x64" wv2scan_x64_${UN}
+    StrCmp $R9 "x86" 0 wv2scan_next_${UN}
+    StrCpy $3 "x86"
+  wv2scan_next_${UN}:
+    ClearErrors
+    FindNext $5 $6
+    IfErrors wv2scan_close_${UN}
+    Goto wv2scan_loop_${UN}
+  wv2scan_x64_${UN}:
+    StrCpy $3 "x64"
+  wv2scan_close_${UN}:
+    FindClose $5
+  wv2scan_done_${UN}:
+    ClearErrors
 !macroend
 
 !macro NSIS_HOOK_PREINSTALL
@@ -42,67 +102,35 @@
     Abort
   ${EndIf}
 
-  ; WebView2 x64 组件预检（反馈 P 修正）：注册表 pv 存在 ≠ x64 Runtime 可用。
-  ; 典型故障机：只有随 32 位 Edge 附带的 x86 老版 Runtime，安装器按微软标准判"已装"
-  ; 跳过自动安装 → 装完 x64 应用打不开。
-  ; 实测目录结构：<根>\Application\<版本>\msedgewebview2.exe（位深需读 PE 头确认），
-  ; 旧版固定版布局为 <版本>\EBWebView\x64\msedgewebview2.exe，两种都认。
+  ClearErrors
+  StrCpy $2 ""
   ReadRegStr $1 HKLM "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
-  ReadRegStr $2 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
   StrCmp $1 "" 0 wv2_pv_ok
-  StrCmp $2 "" wv2_no_pv wv2_pv_ok
-  wv2_no_pv:
-    ; pv 都不存在：安装器自带的 WebView2 引导安装会处理，不拦截
-    Goto wv2_check_done
+  ClearErrors
+  ReadRegStr $2 HKCU "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  StrCmp $2 "" wv2_check_done
   wv2_pv_ok:
-    ; pv 存在：逐个版本目录找 x64 实体（系统级 + 用户级两处安装位置）
-    StrCpy $3 "" ; 置非空即视为找到可用 x64
-    ; --- 系统级 ---
-    FindFirst $5 $6 "$PROGRAMFILES32\Microsoft\EdgeWebView\Application\*"
-    wv2_sys_loop:
-      StrCmp $6 "" wv2_sys_end
-      StrCmp $6 "." wv2_sys_next
-      StrCmp $6 ".." wv2_sys_next
-      ${If} ${FileExists} "$PROGRAMFILES32\Microsoft\EdgeWebView\Application\$6\EBWebView\x64\msedgewebview2.exe"
-        StrCpy $3 "ok"
-      ${Else}
-        !insertmacro WV2_IS64 S1 "$PROGRAMFILES32\Microsoft\EdgeWebView\Application\$6\msedgewebview2.exe" $R9
-        StrCmp $R9 "1" 0 +2
-        StrCpy $3 "ok"
-      ${EndIf}
-      wv2_sys_next:
-      FindNext $5 $6
-      Goto wv2_sys_loop
-    wv2_sys_end:
-    FindClose $5
-    StrCmp $3 "" "" wv2_check_done
-    ; --- 用户级 ---
-    FindFirst $5 $6 "$LOCALAPPDATA\Microsoft\EdgeWebView\Application\*"
-    wv2_user_loop:
-      StrCmp $6 "" wv2_user_end
-      StrCmp $6 "." wv2_user_next
-      StrCmp $6 ".." wv2_user_next
-      ${If} ${FileExists} "$LOCALAPPDATA\Microsoft\EdgeWebView\Application\$6\EBWebView\x64\msedgewebview2.exe"
-        StrCpy $3 "ok"
-      ${Else}
-        !insertmacro WV2_IS64 S2 "$LOCALAPPDATA\Microsoft\EdgeWebView\Application\$6\msedgewebview2.exe" $R9
-        StrCmp $R9 "1" 0 +2
-        StrCpy $3 "ok"
-      ${EndIf}
-      wv2_user_next:
-      FindNext $5 $6
-      Goto wv2_user_loop
-    wv2_user_end:
-    FindClose $5
-    StrCmp $3 "" "" wv2_check_done
-    ; pv 存在但只有 x86 组件：人话说明 + 引导下载 Evergreen（会自动补齐 64 位）
-    ; 用户选"否"时不硬拦（用户自决），装完可能打不开时诊断脚本会给出同一结论
-    MessageBox MB_ICONEXCLAMATION|MB_YESNO "检测到你的电脑只装了 32 位 WebView2，而本软件需要 64 位组件——$\r$\n这种情况装完可能打不开（不是安装包的问题）。$\r$\n$\r$\n建议先安装微软官方的 WebView2 Evergreen 引导程序（自动补齐 64 位组件），$\r$\n装完后重新运行本安装包。$\r$\n$\r$\n是否现在打开下载页面？" IDYES wv2_open_dl
+    StrCpy $3 "unknown"
+    !insertmacro WV2_SCAN SYS32 "$PROGRAMFILES32\Microsoft\EdgeWebView\Application"
+    !insertmacro WV2_SCAN SYS64 "$PROGRAMFILES64\Microsoft\EdgeWebView\Application"
+    SetShellVarContext current
+    !insertmacro WV2_SCAN USER "$LOCALAPPDATA\Microsoft\EdgeWebView\Application"
+    SetShellVarContext all
+    StrCmp $3 "x64" wv2_check_done
+    StrCmp $3 "x86" wv2_warn_x86 wv2_warn_unknown
+  wv2_warn_x86:
+    StrCpy $R7 "检测到 32 位 WebView2 组件，但尚未确认 64 位组件。"
+    Goto wv2_show_warning
+  wv2_warn_unknown:
+    StrCpy $R7 "暂时未能确认 64 位 WebView2 组件，不代表你的电脑没有安装。"
+  wv2_show_warning:
+    MessageBox MB_ICONEXCLAMATION|MB_YESNO "$R7$\r$\n本软件需要 64 位组件。$\r$\n$\r$\n如果你已安装 x64 Runtime，可点“否”继续安装后尝试启动，不需要反复重装。$\r$\n若仍无法打开，请核对组件安装位置；单位策略限制请联系管理员。$\r$\n$\r$\n是否现在打开微软官方说明页面？" IDYES wv2_open_dl
     Goto wv2_check_done
-    wv2_open_dl:
+  wv2_open_dl:
     ExecShell "open" "https://developer.microsoft.com/zh-cn/microsoft-edge/webview2/"
     Abort
   wv2_check_done:
+    ClearErrors
 
   ; 覆盖安装前先停止旧服务，避免 exe 被进程锁定导致写入失败
   nsExec::ExecToLog 'sc.exe stop DiskButlerScanSvc'
