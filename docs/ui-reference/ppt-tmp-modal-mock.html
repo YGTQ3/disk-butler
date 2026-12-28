@@ -414,12 +414,12 @@
     <div class="res-title" id="res-title">已导出 10 个 PowerPoint 副本</div>
     <div class="res-sub">本次导出</div>
     <div class="res-big" id="res-big">529 MB</div>
-    <div class="res-note">副本已改名为 .pptx —— 双击就能用 PowerPoint 打开核对</div>
+    <div class="res-note">已放入新建文件夹，副本改名 .pptx 并附 说明.txt 清单 —— 双击就能用 PowerPoint 打开核对</div>
     <div class="res-dest">
-      <div class="lbl">保存位置</div>
+      <div class="lbl">保存位置（新建文件夹）</div>
       <div class="row">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-        <span class="path" id="res-path">C:\Users\l3268\Desktop\PPT自动保存恢复导出</span>
+        <span class="path" id="res-path">C:\Users\l3268\Desktop\PPT自动保存恢复_202512</span>
         <button type="button" id="res-open">
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
           打开文件夹
@@ -598,7 +598,7 @@ function showExportResult() {
   if (cnt === 0) return;
   document.getElementById('res-title').textContent = `已导出 ${cnt} 个 PowerPoint 副本`;
   document.getElementById('res-big').textContent = fmtMB(mb);
-  const dest = 'C:\\Users\\l3268\\Desktop\\PPT自动保存恢复导出';
+  const dest = 'C:\\Users\\l3268\\Desktop\\PPT自动保存恢复_202512';
   document.getElementById('res-path').textContent = dest;
   exportOverlay.hidden = false;
 }

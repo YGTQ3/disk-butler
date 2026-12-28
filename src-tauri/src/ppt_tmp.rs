@@ -184,41 +184,159 @@ fn normalized_path(path: &str) -> String {
         .to_ascii_lowercase()
 }
 
-fn export_in(src: &Path, dest: &Path, names: &[String]) -> Result<PptTmpExportReport, String> {
+/// 导出子文件夹名必须是单个安全名字（不含路径分隔符/盘符/通配符等，防路径拼接）。
+fn is_safe_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name == name.trim()
+        && name.chars().count() <= 80
+        && name != "."
+        && name != ".."
+        && !name.chars().any(|c| {
+            matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control()
+        })
+}
+
+/// 在目录内为 `stem.pptx` 找一个不存在的路径（重名自动 ` (2)`/` (3)`…，绝不覆盖）。
+fn unique_pptx_path(dir: &Path, stem: &str) -> PathBuf {
+    let mut target = dir.join(format!("{}.pptx", stem));
+    let mut n = 2u32;
+    while target.exists() && n < 1000 {
+        target = dir.join(format!("{} ({}).pptx", stem, n));
+        n += 1;
+    }
+    target
+}
+
+/// 在父目录内为导出子文件夹找一个不存在的路径（重名自动 ` (2)`/` (3)`…）。
+fn unique_folder_path(base: &Path, folder_name: &str) -> PathBuf {
+    let mut target = base.join(folder_name);
+    let mut n = 2u32;
+    while target.exists() && n < 1000 {
+        target = base.join(format!("{} ({})", folder_name, n));
+        n += 1;
+    }
+    target
+}
+
+/// Unix 秒 → 本地时间 "YYYY-MM-DD HH:MM"（Win32 FileTimeToLocalFileTime；失败返回空串）。
+fn local_datetime_string(secs: u64) -> String {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
+    let ticks = (secs as u128 + 11_644_473_600u128) * 10_000_000u128;
+    let ft = FILETIME {
+        dwLowDateTime: (ticks & 0xFFFF_FFFF) as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut local = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut st = SYSTEMTIME {
+        wYear: 0,
+        wMonth: 0,
+        wDayOfWeek: 0,
+        wDay: 0,
+        wHour: 0,
+        wMinute: 0,
+        wSecond: 0,
+        wMilliseconds: 0,
+    };
+    unsafe {
+        if FileTimeToLocalFileTime(&ft, &mut local) == 0 {
+            return String::new();
+        }
+        if FileTimeToSystemTime(&local, &mut st) == 0 {
+            return String::new();
+        }
+    }
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute
+    )
+}
+
+/// `说明.txt` 清单内容（UTF-8 BOM 由写入处添加）。rows: (导出文件名, 字节数, 修改时间 Unix 秒)
+fn note_file_content(src: &Path, rows: &[(String, u64, u64)]) -> String {
+    let total_mb = rows.iter().map(|r| r.1).sum::<u64>() as f64 / 1_048_576.0;
+    let mut lines: Vec<String> = vec![
+        "PPT 自动保存副本导出".to_string(),
+        format!(
+            "来源：{}（PowerPoint 自动恢复副本，原名 .tmp，已改名为 .pptx）",
+            src.to_string_lossy()
+        ),
+        "说明：双击即可用 PowerPoint 打开核对；如提示损坏：文件→打开→浏览→选中文件→打开按钮旁箭头→打开并修复。"
+            .to_string(),
+        String::new(),
+        format!("共 {} 个文件，合计 {:.1} MB", rows.len(), total_mb),
+        String::new(),
+        format!("{:<18} {:>9}   {}", "文件名", "大小(MB)", "原修改时间"),
+        "-".repeat(48),
+    ];
+    for (name, bytes, secs) in rows {
+        lines.push(format!(
+            "{:<18} {:>9.1}   {}",
+            name,
+            *bytes as f64 / 1_048_576.0,
+            local_datetime_string(*secs)
+        ));
+    }
+    lines.join("\r\n") + "\r\n"
+}
+
+fn export_in(
+    src: &Path,
+    dest_base: &Path,
+    names: &[String],
+    folder_name: &str,
+) -> Result<PptTmpExportReport, String> {
     let allowed = scanned_map(src);
     let picked = validate_names(&allowed, names)?;
-    // 目标目录不能是源目录本身或其子目录（防把 .pptx 写回 PowerPoint 数据目录）
-    let src_norm = normalized_path(&src.to_string_lossy());
-    let dest_norm = normalized_path(&dest.to_string_lossy());
-    if dest_norm == src_norm || dest_norm.starts_with(&format!("{}\\", src_norm)) {
-        return Err("不能导出到 PowerPoint 原始数据目录，请另选一个文件夹".to_string());
+    if !is_safe_folder_name(folder_name) {
+        return Err(format!("导出文件夹名不合法：{}", folder_name));
     }
-    std::fs::create_dir_all(dest).map_err(|e| format!("无法创建导出文件夹：{}", e))?;
+    // 父目录不能是源目录本身或其子目录（防把 .pptx 写回 PowerPoint 数据目录）
+    let src_norm = normalized_path(&src.to_string_lossy());
+    let dest_norm = normalized_path(&dest_base.to_string_lossy());
+    if dest_norm == src_norm || dest_norm.starts_with(&format!("{}\\", src_norm)) {
+        return Err("不能导出到 PowerPoint 原始数据目录，请另选一个位置".to_string());
+    }
+    std::fs::create_dir_all(dest_base).map_err(|e| format!("无法创建导出位置：{}", e))?;
+
+    // 多个副本统一收进一个新建子文件夹（如 PPT自动保存恢复_202512），不散落到用户所选目录里
+    let folder = unique_folder_path(dest_base, folder_name);
+    std::fs::create_dir_all(&folder).map_err(|e| format!("无法创建导出文件夹：{}", e))?;
 
     let mut report = PptTmpExportReport {
         exported_count: 0,
         exported_bytes: 0,
-        dest_dir: dest.to_string_lossy().to_string(),
+        dest_dir: folder.to_string_lossy().to_string(),
         files: Vec::new(),
         errors: Vec::new(),
     };
+    let mut note_rows: Vec<(String, u64, u64)> = Vec::new();
     for name in picked {
         let from = &allowed[&name];
         let stem = Path::new(&name)
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
             .unwrap_or_else(|| name.clone());
-        // 改名为 .pptx 方便直接打开；目标已有同名文件则自动加 (2)/(3)…，绝不覆盖用户已有文件
-        let mut target = dest.join(format!("{}.pptx", stem));
-        let mut n = 2u32;
-        while target.exists() && n < 1000 {
-            target = dest.join(format!("{} ({}).pptx", stem, n));
-            n += 1;
-        }
+        let target = unique_pptx_path(&folder, &stem);
         match std::fs::copy(from, &target) {
             Ok(bytes) => {
                 report.exported_count += 1;
                 report.exported_bytes += bytes;
+                let modified = std::fs::metadata(from)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
+                let file_name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                note_rows.push((file_name, bytes, modified));
                 report.files.push(PptTmpExported {
                     from: from.to_string_lossy().to_string(),
                     to: target.to_string_lossy().to_string(),
@@ -229,16 +347,31 @@ fn export_in(src: &Path, dest: &Path, names: &[String]) -> Result<PptTmpExportRe
             }
         }
     }
+    if !note_rows.is_empty() {
+        // 清单按原修改时间从新到旧排（方便对照哪天/哪一次保存）
+        note_rows.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+        let mut bytes = vec![0xEFu8, 0xBB, 0xBF];
+        bytes.extend(note_file_content(src, &note_rows).into_bytes());
+        if std::fs::write(folder.join("说明.txt"), bytes).is_err() {
+            report
+                .errors
+                .push("副本已导出，但 说明.txt 写入失败".to_string());
+        }
+    }
     Ok(report)
 }
 
-/// 导出所选副本到用户指定目录，改名为 .pptx（不覆盖同名文件）。
-pub fn export(names: &[String], dest_dir: &str) -> Result<PptTmpExportReport, String> {
+/// 导出所选副本到用户指定的位置：统一收进新建子文件夹（folder_name），副本改名 .pptx 并附 `说明.txt` 清单。
+pub fn export(
+    names: &[String],
+    dest_dir: &str,
+    folder_name: &str,
+) -> Result<PptTmpExportReport, String> {
     let dest = dest_dir.trim();
     if dest.is_empty() {
-        return Err("请先选择导出文件夹".to_string());
+        return Err("请先选择导出位置".to_string());
     }
-    export_in(&default_dir(), Path::new(dest), names)
+    export_in(&default_dir(), Path::new(dest), names, folder_name)
 }
 
 fn clean_in(src: &Path, names: &[String]) -> Result<PptTmpCleanReport, String> {
@@ -313,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn export_copies_as_pptx_without_overwrite_and_rejects_bad() {
+    fn export_collects_files_into_new_subfolder_with_note_and_rejects_bad() {
         let base = unique_dir("export");
         let src = base.join("pp");
         let dest = base.join("out");
@@ -321,27 +454,48 @@ mod tests {
         std::fs::write(src.join("a.tmp"), b"AAA").unwrap();
         std::fs::write(src.join("b.tmp"), b"BBBB").unwrap();
 
-        let r = export_in(&src, &dest, &["a.tmp".to_string()]).unwrap();
+        let r = export_in(&src, &dest, &["a.tmp".to_string()], "PPT自动保存恢复_202512").unwrap();
         assert_eq!(r.exported_count, 1);
         assert_eq!(r.exported_bytes, 3);
-        assert_eq!(std::fs::read(dest.join("a.pptx")).unwrap(), b"AAA");
-        assert!(!dest.join("b.pptx").exists());
+        let folder = dest.join("PPT自动保存恢复_202512");
+        assert_eq!(std::fs::read(folder.join("a.pptx")).unwrap(), b"AAA");
+        assert!(!folder.join("b.pptx").exists());
+        assert_eq!(r.dest_dir, folder.to_string_lossy().to_string());
+        // 说明.txt：UTF-8 BOM + 清单行（文件名 / 大小 / 原修改时间）
+        let note = std::fs::read(folder.join("说明.txt")).unwrap();
+        assert_eq!(&note[..3], &[0xEF, 0xBB, 0xBF]);
+        let text = String::from_utf8_lossy(&note);
+        assert!(text.contains("PPT 自动保存副本导出"));
+        assert!(text.contains("a.pptx"));
 
-        // 再导出一次同名 → 自动加后缀，不覆盖已有内容
-        let r2 = export_in(&src, &dest, &["a.tmp".to_string()]).unwrap();
+        // 再次导出同名文件夹 → 自动新建「… (2)」，不覆盖上次内容
+        let r2 = export_in(&src, &dest, &["a.tmp".to_string()], "PPT自动保存恢复_202512").unwrap();
         assert_eq!(r2.exported_count, 1);
-        assert!(dest.join("a (2).pptx").exists());
-        assert_eq!(std::fs::read(dest.join("a.pptx")).unwrap(), b"AAA");
+        assert!(dest.join("PPT自动保存恢复_202512 (2)").join("a.pptx").exists());
+        assert_eq!(std::fs::read(folder.join("a.pptx")).unwrap(), b"AAA");
 
-        // 未扫描到的名字 / 路径穿越一律拒绝
-        assert!(export_in(&src, &dest, &["nope.tmp".to_string()]).is_err());
-        assert!(export_in(&src, &dest, &["..\\a.tmp".to_string()]).is_err());
+        // 未扫描到的名字 / 路径穿越 / 非法文件夹名一律拒绝
+        assert!(export_in(&src, &dest, &["nope.tmp".to_string()], "X").is_err());
+        assert!(export_in(&src, &dest, &["..\\a.tmp".to_string()], "X").is_err());
+        assert!(export_in(&src, &dest, &["a.tmp".to_string()], "../escape").is_err());
+        assert!(export_in(&src, &dest, &["a.tmp".to_string()], "a\\b").is_err());
+        assert!(export_in(&src, &dest, &["a.tmp".to_string()], "").is_err());
 
         // 不允许导出到源目录或其子目录
-        assert!(export_in(&src, &src, &["a.tmp".to_string()]).is_err());
-        assert!(export_in(&src, &src.join("out"), &["a.tmp".to_string()]).is_err());
+        assert!(export_in(&src, &src, &["a.tmp".to_string()], "X").is_err());
+        assert!(export_in(&src, &src.join("out"), &["a.tmp".to_string()], "X").is_err());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn local_datetime_string_has_expected_shape() {
+        let s = local_datetime_string(1_765_437_480);
+        assert_eq!(s.len(), 16, "got {}", s);
+        assert_eq!(&s[4..5], "-");
+        assert_eq!(&s[7..8], "-");
+        assert_eq!(&s[10..11], " ");
+        assert_eq!(&s[13..14], ":");
     }
 
     #[test]

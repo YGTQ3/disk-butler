@@ -118,6 +118,17 @@ function hhmmOf(sec: number): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** 导出子文件夹名：同月 → `PPT自动保存恢复_YYYYMM`；跨月 → `PPT自动保存恢复_起始日-结束日` */
+function pptExportFolderName(days: PptDayGroup[]): string {
+  if (days.length === 0) return "PPT自动保存恢复";
+  const from = days[0].date;
+  const to = days[days.length - 1].date;
+  const ymFrom = from.slice(0, 7).replace("-", "");
+  const ymTo = to.slice(0, 7).replace("-", "");
+  if (ymFrom === ymTo) return `PPT自动保存恢复_${ymFrom}`;
+  return `PPT自动保存恢复_${from.replace(/-/g, "")}-${to.replace(/-/g, "")}`;
+}
+
 /** AppData 孤儿残留（已卸载软件遗留目录） */
 interface OrphanEntry {
   path: string;
@@ -351,19 +362,20 @@ export default function Cleanup() {
     });
   }
 
-  /** 导出所选副本到用户自选文件夹（后端重扫白名单校验、改名 .pptx、不覆盖同名文件） */
+  /** 导出所选副本到用户自选位置（后端收进新建子文件夹、重扫白名单校验、改名 .pptx 并附说明清单） */
   async function doPptExport() {
     if (pptSelectedNames.length === 0) return;
     setPptError("");
     setPptMsg("");
     setPptClean(null);
     setPptExportOpen(false);
+    const folderName = pptExportFolderName(pptSelectedDays);
     let picked: string | string[] | null = null;
     try {
       picked = await openDialog({
         directory: true,
         multiple: false,
-        title: "选择导出文件夹（副本会改名 .pptx 存到这里）",
+        title: `选择导出位置（将在其中新建「${folderName}」文件夹收纳全部副本）`,
       });
     } catch (e) {
       setPptError(`没能打开文件夹选择框：${String(e)}`);
@@ -376,6 +388,7 @@ export default function Cleanup() {
       const r = await invoke<PptTmpExportReport>("export_powerpoint_tmp", {
         names: pptSelectedNames,
         destDir: dest,
+        folderName,
       });
       setPptExport(r);
       setPptMsg("");
@@ -2377,10 +2390,10 @@ export default function Cleanup() {
                         {formatBytes(pptExport.exportedBytes)}
                       </div>
                       <div className="mt-2 text-sm text-[var(--color-text-secondary)]">
-                        副本已改名为 .pptx —— 双击就能用 PowerPoint 打开核对
+                        已放入新建文件夹，副本改名 .pptx 并附 说明.txt 清单 —— 双击就能用 PowerPoint 打开核对
                       </div>
                       <div className="mt-4 rounded-xl bg-[var(--color-bg)] px-4 py-3 text-left">
-                        <div className="text-xs text-[var(--color-text-secondary)]">保存位置</div>
+                        <div className="text-xs text-[var(--color-text-secondary)]">保存位置（新建文件夹）</div>
                         <div className="mt-1 flex items-center gap-2">
                           <FolderOpen size={16} className="shrink-0 text-[var(--color-primary)]" />
                           <span className="min-w-0 flex-1 text-[13px] font-medium break-all text-[var(--color-text-main)]">

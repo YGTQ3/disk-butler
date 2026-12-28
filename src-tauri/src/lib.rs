@@ -212,13 +212,15 @@ async fn scan_powerpoint_tmp() -> Result<ppt_tmp::PptTmpScan, String> {
         .map_err(|e| format!("扫描失败：{}", e))
 }
 
-/// 高级 · PowerPoint 自动保存残留：导出所选副本到用户指定目录（改名为 .pptx，不覆盖同名文件）。
+/// 高级 · PowerPoint 自动保存残留：导出所选副本到用户指定位置
+/// （收进新建子文件夹 folder_name，改名为 .pptx，并附 说明.txt 清单）。
 #[tauri::command]
 async fn export_powerpoint_tmp(
     names: Vec<String>,
     dest_dir: String,
+    folder_name: String,
 ) -> Result<ppt_tmp::PptTmpExportReport, String> {
-    tauri::async_runtime::spawn_blocking(move || ppt_tmp::export(&names, &dest_dir))
+    tauri::async_runtime::spawn_blocking(move || ppt_tmp::export(&names, &dest_dir, &folder_name))
         .await
         .map_err(|e| format!("导出任务失败：{}", e))?
 }
