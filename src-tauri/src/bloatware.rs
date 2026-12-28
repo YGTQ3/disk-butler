@@ -680,7 +680,7 @@ fn run_elevated_ps(script: &str) -> Result<(), String> {
     // 直接构造传参，UAC 窗口期内无任何中间文件可改 → TOCTOU 窗口消失。
     let encoded = encode_ps_command(&full);
     let outer = format!(
-        "Start-Process powershell -Verb RunAs -Wait -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{}'",
+        "Start-Process powershell -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','{}'",
         encoded
     );
     let r = std::process::Command::new("powershell")
