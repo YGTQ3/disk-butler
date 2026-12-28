@@ -2536,6 +2536,12 @@ export default function Cleanup() {
                       {pptClean.errors.join("；")}
                     </div>
                   )}
+                  {stats && stats.totalRuns > 0 && (
+                    <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-warn-bg-strong px-4 py-1.5 text-xs text-warn-text-strong">
+                      <ShieldCheck size={13} />
+                      历史累计已释放 <b>{formatBytes(stats.totalFreed)}</b>
+                    </div>
+                  )}
                   <button
                     onClick={closePptModal}
                     className="mt-6 w-full rounded-xl bg-[var(--color-primary)] py-3 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-primary-dark)]"
