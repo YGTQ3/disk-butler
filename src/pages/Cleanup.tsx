@@ -351,6 +351,10 @@ export default function Cleanup() {
     () => Math.max(1, ...pptDays.map((d) => d.size)),
     [pptDays],
   );
+  const pptAllSelected = useMemo(
+    () => pptDays.length > 0 && pptDays.every((d) => pptChecked.has(d.date)),
+    [pptDays, pptChecked],
+  );
   const pptBusy = pptPhase === "scanning" || pptPhase === "exporting" || pptPhase === "cleaning";
 
   function togglePptDay(date: string) {
@@ -359,6 +363,14 @@ export default function Cleanup() {
       if (s.has(date)) s.delete(date);
       else s.add(date);
       return s;
+    });
+  }
+
+  /** 全选 / 取消全选（按天） */
+  function togglePptSelectAll() {
+    setPptChecked((cur) => {
+      const all = pptDays.length > 0 && pptDays.every((d) => cur.has(d.date));
+      return all ? new Set() : new Set(pptDays.map((d) => d.date));
     });
   }
 
@@ -2018,10 +2030,19 @@ export default function Cleanup() {
                   )}
 
                   {/* 按天列表标题 */}
-                  <div className="flex items-baseline justify-between px-7 pt-4 pb-2">
-                    <span className="text-[13px] font-semibold">按天查看（越旧的越靠前）</span>
-                    <span className="text-[11.5px] text-[var(--color-text-secondary)]">
-                      勾选某一天 = 选中当天全部副本，可点开看每一次保存
+                  <div className="flex items-center justify-between gap-3 px-7 pt-4 pb-2">
+                    <span className="shrink-0 text-[13px] font-semibold">按天查看（越旧的越靠前）</span>
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <span className="truncate text-[11.5px] text-[var(--color-text-secondary)]">
+                        勾选某一天 = 选中当天全部副本，可点开看每一次保存
+                      </span>
+                      <button
+                        onClick={togglePptSelectAll}
+                        disabled={pptBusy || pptDays.length === 0}
+                        className="shrink-0 rounded-lg border border-[var(--color-line)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                      >
+                        {pptAllSelected ? "取消全选" : `全选 ${pptDays.length} 天`}
+                      </button>
                     </span>
                   </div>
 

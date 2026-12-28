@@ -151,9 +151,14 @@
   :root[data-theme="dark"] .bar-col.on .bar-date{color:var(--color-primary)}
 
   /* ---------- 按天时间轴列表 ---------- */
-  .section-bar{display:flex; align-items:baseline; justify-content:space-between; padding:16px 28px 8px}
-  .section-bar .t{font-size:13px; font-weight:600}
-  .section-bar .h{font-size:11.5px; color:var(--color-text-secondary)}
+  .section-bar{display:flex; align-items:center; justify-content:space-between; gap:12px; padding:16px 28px 8px}
+  .section-bar .t{font-size:13px; font-weight:600; flex:none}
+  .section-bar .right{display:flex; align-items:center; gap:10px; min-width:0}
+  .section-bar .h{font-size:11.5px; color:var(--color-text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis}
+  .bulk-btn{flex:none; border:1px solid var(--color-line); background:transparent; color:var(--color-text-secondary);
+    border-radius:8px; padding:4px 10px; font-size:11.5px; font-weight:500; white-space:nowrap; transition:.15s}
+  .bulk-btn:hover:not(:disabled){border-color:var(--color-primary); color:var(--color-primary-dark)}
+  .bulk-btn:disabled{opacity:.5; cursor:not-allowed}
   .list{flex:1; min-height:0; overflow-y:auto; padding:0 28px 6px}
   .day{display:flex; gap:10px}
   .rail{position:relative; width:18px; flex:none}
@@ -377,7 +382,10 @@
     <!-- 按天列表 -->
     <div class="section-bar">
       <span class="t">按天查看（越旧的越靠前）</span>
-      <span class="h">勾选某一天 = 选中当天全部副本，可点开看每一次保存</span>
+      <span class="right">
+        <span class="h">勾选某一天 = 选中当天全部副本，可点开看每一次保存</span>
+        <button class="bulk-btn" id="btn-select-all" type="button">全选</button>
+      </span>
     </div>
     <div class="list" id="list"></div>
 
@@ -541,6 +549,17 @@ function renderFooter() {
   }
   document.getElementById('btn-export').disabled = cnt === 0;
   document.getElementById('btn-clean').disabled = cnt === 0;
+  const allBtn = document.getElementById('btn-select-all');
+  if (allBtn) {
+    const allSel = DAYS.length > 0 && DAYS.every(d => state.selected.has(d.date));
+    allBtn.textContent = allSel ? '取消全选' : `全选 ${DAYS.length} 天`;
+    allBtn.disabled = DAYS.length === 0;
+    allBtn.onclick = () => {
+      if (allSel) state.selected.clear();
+      else DAYS.forEach(d => state.selected.add(d.date));
+      renderAll();
+    };
+  }
   document.getElementById('btn-export').innerHTML =
     `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>` +
     (cnt > 0 ? `导出所选为 .pptx（${cnt}）` : '导出所选为 .pptx');
