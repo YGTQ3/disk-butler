@@ -1,0 +1,578 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PPT 自动保存残留 · 弹窗设计稿</title>
+<style>
+  /* ============ 设计令牌（与 disk-butler tokens.css 一致） ============ */
+  :root{
+    --color-bg:#f7f9fb; --color-surface:#ffffff;
+    --color-primary:#14b8a6; --color-primary-dark:#0d9488; --color-primary-soft:#ccfbf1;
+    --color-text-main:#1e293b; --color-text-secondary:#64748b; --color-line:#e2e8f0;
+    --color-warn-bg:#fffbeb; --color-warn-bg-strong:#fef3c7; --color-warn-border:#fde68a;
+    --color-warn-icon:#d97706; --color-warn-gradient:#fbbf24; --color-warn-text:#92400e;
+    --color-danger:#dc2626; --color-danger-dark:#b91c1c; --color-danger-bg:#fee2e2;
+    --color-danger-bg-soft:#fef2f2; --color-danger-border:#fca5a5; --color-danger-text:#991b1b;
+    --color-tag-bg:#f1f5f9; --color-tag-text:#475569;
+    --shadow-card:0 1px 3px rgb(15 23 42/.06),0 8px 24px rgb(15 23 42/.04);
+    --shadow-card-hover:0 2px 6px rgb(15 23 42/.08),0 12px 32px rgb(15 23 42/.08);
+    --font-sans:system-ui,"Microsoft YaHei UI","MiSans",sans-serif;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --color-bg:#0f172a; --color-surface:#1e293b;
+      --color-primary:#2dd4bf; --color-primary-dark:#14b8a6; --color-primary-soft:#134e4a;
+      --color-text-main:#e2e8f0; --color-text-secondary:#94a3b8; --color-line:#334155;
+      --color-warn-bg:#451a03; --color-warn-bg-strong:#78350f; --color-warn-border:#b45309;
+      --color-warn-icon:#fbbf24; --color-warn-gradient:#f59e0b; --color-warn-text:#fde68a;
+      --color-danger:#ef4444; --color-danger-dark:#dc2626; --color-danger-bg:#450a0a;
+      --color-danger-bg-soft:#7f1d1d; --color-danger-border:#b91c1c; --color-danger-text:#fecaca;
+      --color-tag-bg:#334155; --color-tag-text:#cbd5e1;
+      --shadow-card:0 1px 3px rgb(0 0 0/.4),0 8px 24px rgb(0 0 0/.3);
+      --shadow-card-hover:0 2px 6px rgb(0 0 0/.5),0 12px 32px rgb(0 0 0/.4);
+    }
+  }
+  :root[data-theme="dark"]{
+    --color-bg:#0f172a; --color-surface:#1e293b;
+    --color-primary:#2dd4bf; --color-primary-dark:#14b8a6; --color-primary-soft:#134e4a;
+    --color-text-main:#e2e8f0; --color-text-secondary:#94a3b8; --color-line:#334155;
+    --color-warn-bg:#451a03; --color-warn-bg-strong:#78350f; --color-warn-border:#b45309;
+    --color-warn-icon:#fbbf24; --color-warn-gradient:#f59e0b; --color-warn-text:#fde68a;
+    --color-danger:#ef4444; --color-danger-dark:#dc2626; --color-danger-bg:#450a0a;
+    --color-danger-bg-soft:#7f1d1d; --color-danger-border:#b91c1c; --color-danger-text:#fecaca;
+    --color-tag-bg:#334155; --color-tag-text:#cbd5e1;
+    --shadow-card:0 1px 3px rgb(0 0 0/.4),0 8px 24px rgb(0 0 0/.3);
+    --shadow-card-hover:0 2px 6px rgb(0 0 0/.5),0 12px 32px rgb(0 0 0/.4);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%}
+  body{
+    font-family:var(--font-sans); font-size:14px; line-height:1.5;
+    color:var(--color-text-main); background:var(--color-bg);
+    -webkit-font-smoothing:antialiased;
+  }
+  button{font-family:inherit; cursor:pointer}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:var(--color-line);border-radius:999px}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  /* ============ 舞台：模拟主界面被遮罩压暗 ============ */
+  .stage{
+    min-height:100vh; display:flex; align-items:center; justify-content:center;
+    padding:52px 20px 28px; background:rgba(15,23,42,.26);
+  }
+  :root[data-theme="dark"] .stage{background:rgba(0,0,0,.5)}
+
+  /* 设计稿预览工具条（不属于弹窗本体） */
+  .mockbar{
+    position:fixed; top:12px; left:50%; transform:translateX(-50%);
+    display:flex; align-items:center; gap:10px; z-index:50;
+    padding:6px 12px; border-radius:999px; font-size:12px; color:var(--color-text-secondary);
+    background:color-mix(in srgb, var(--color-surface) 88%, transparent);
+    box-shadow:var(--shadow-card); backdrop-filter:blur(6px);
+  }
+  .mockbar b{color:var(--color-text-main); font-weight:600}
+  .mockbar .sep{width:1px;height:14px;background:var(--color-line)}
+  .mockbar button{
+    border:1px solid var(--color-line); background:transparent; color:var(--color-text-secondary);
+    font-size:11px; padding:3px 9px; border-radius:999px;
+  }
+  .mockbar button:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+  .mockbar button.on{background:var(--color-primary);border-color:var(--color-primary);color:#fff}
+  .mockbar label{display:flex;align-items:center;gap:5px;cursor:pointer;user-select:none}
+
+  /* ============ 弹窗本体 ============ */
+  .modal{
+    width:min(860px,100%); max-height:calc(100vh - 84px);
+    display:flex; flex-direction:column; overflow:hidden;
+    background:var(--color-surface); border-radius:24px; box-shadow:var(--shadow-card-hover);
+    animation:modal-in .28s cubic-bezier(.16,1,.3,1);
+  }
+  @keyframes modal-in{from{opacity:0;transform:scale(.94) translateY(10px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){ .modal{animation:none} }
+
+  /* ---------- 头部 ---------- */
+  .head{display:flex; align-items:flex-start; gap:14px; padding:24px 28px 16px}
+  .head-ico{
+    width:46px; height:46px; flex:none; border-radius:14px;
+    background:var(--color-primary-soft); color:var(--color-primary-dark);
+    display:flex; align-items:center; justify-content:center;
+  }
+  .head-txt{flex:1; min-width:0}
+  .head-title{font-size:20px; font-weight:700; line-height:1.35; letter-spacing:.2px}
+  .head-sub{margin-top:3px; font-size:13px; color:var(--color-text-secondary); line-height:1.6}
+  .head-sub b{color:var(--color-text-main); font-weight:600}
+  .icon-btn{
+    width:34px; height:34px; flex:none; border:none; border-radius:10px; background:transparent;
+    color:var(--color-text-secondary); display:flex; align-items:center; justify-content:center;
+    transition:background .15s,color .15s;
+  }
+  .icon-btn:hover{background:var(--color-bg); color:var(--color-text-main)}
+  .icon-btn.spin svg{animation:spin .7s linear}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
+  /* ---------- 总览（数字 + 柱状分布） ---------- */
+  .overview{
+    margin:0 28px; padding:16px 20px 14px; border-radius:16px; background:var(--color-bg);
+    display:flex; gap:24px; align-items:stretch;
+  }
+  .stats{display:flex; flex-direction:column; justify-content:center; gap:10px; min-width:172px}
+  .stat-num{font-size:24px; font-weight:700; line-height:1.15; letter-spacing:-.2px}
+  .stat-lbl{font-size:12px; color:var(--color-text-secondary); margin-top:1px}
+  .stat-row{display:flex; align-items:baseline; gap:8px}
+  .stat-inline{display:flex; align-items:baseline; gap:8px; margin-top:2px}
+  .dot-sep{color:var(--color-line)}
+  .stat-inline .n{font-size:15px; font-weight:700}
+  .stat-inline .l{font-size:11.5px; color:var(--color-text-secondary); margin-left:3px}
+  .chart-wrap{flex:1; min-width:0; display:flex; flex-direction:column}
+  .chart-cap{display:flex; align-items:baseline; justify-content:space-between; font-size:11.5px; color:var(--color-text-secondary); margin-bottom:2px}
+  .chart-cap b{font-size:12px; color:var(--color-text-main); font-weight:600}
+  .chart{display:flex; align-items:stretch; gap:6px; height:86px; position:relative}
+  .chart::after{content:""; position:absolute; left:0; right:0; bottom:15px; height:1px; background:var(--color-line); opacity:.7; pointer-events:none}
+  .bar-col{
+    flex:1; min-width:0; border:none; background:transparent; padding:0;
+    display:flex; flex-direction:column; align-items:center; justify-content:flex-end; gap:4px;
+    border-radius:8px; transition:background .15s;
+  }
+  .bar-col:hover{background:color-mix(in srgb,var(--color-line) 45%,transparent)}
+  .bar-wrap{flex:1; width:100%; display:flex; align-items:flex-end; justify-content:center}
+  .bar{
+    width:62%; max-width:20px; min-width:8px; border-radius:6px 6px 3px 3px;
+    background:#99f6e4; transition:background .15s, transform .15s;
+  }
+  :root[data-theme="dark"] .bar{background:#0f766e}
+  .bar-col:hover .bar{transform:scaleY(1.04); transform-origin:bottom}
+  .bar-col.recent .bar{background:var(--color-warn-gradient)}
+  .bar-col.on .bar{background:var(--color-primary-dark)}
+  :root[data-theme="dark"] .bar-col.on .bar{background:var(--color-primary)}
+  .bar-date{font-size:10.5px; color:var(--color-text-secondary); font-variant-numeric:tabular-nums; line-height:1}
+  .bar-col.on .bar-date{color:var(--color-primary-dark); font-weight:600}
+  :root[data-theme="dark"] .bar-col.on .bar-date{color:var(--color-primary)}
+
+  /* ---------- 按天时间轴列表 ---------- */
+  .section-bar{display:flex; align-items:baseline; justify-content:space-between; padding:16px 28px 8px}
+  .section-bar .t{font-size:13px; font-weight:600}
+  .section-bar .h{font-size:11.5px; color:var(--color-text-secondary)}
+  .list{flex:1; min-height:0; overflow-y:auto; padding:0 28px 6px}
+  .day{display:flex; gap:10px}
+  .rail{position:relative; width:18px; flex:none}
+  .rail::before{content:""; position:absolute; left:8px; top:0; bottom:0; width:2px; background:var(--color-line)}
+  .day:first-child .rail::before{top:26px}
+  .day:last-child .rail::before{bottom:calc(100% - 26px)}
+  .rail .dot{
+    position:absolute; left:4px; top:22px; width:10px; height:10px; border-radius:50%;
+    background:var(--color-surface); border:2px solid var(--color-line); transition:.15s;
+  }
+  .day.on .rail .dot{border-color:var(--color-primary); background:var(--color-primary)}
+  .day.recent .rail .dot{border-color:var(--color-warn-gradient); background:var(--color-warn-bg)}
+
+  .day-card{
+    flex:1; min-width:0; margin-bottom:10px; border-radius:14px;
+    background:var(--color-bg); border:1.5px solid transparent;
+    transition:border-color .15s, background .15s, box-shadow .15s;
+  }
+  .day-card:hover{box-shadow:var(--shadow-card)}
+  .day-card.on{
+    border-color:var(--color-primary);
+    background:color-mix(in srgb, var(--color-primary-soft) 42%, var(--color-surface));
+  }
+  .day-card.recent:not(.on){ box-shadow:inset 3px 0 0 var(--color-warn-gradient); }
+
+  .day-head{display:flex; align-items:center; gap:12px; padding:11px 12px 11px 14px}
+  /* 自定义复选框 */
+  .check{position:relative; width:20px; height:20px; flex:none; display:block}
+  .check input{position:absolute; inset:0; opacity:0; margin:0; cursor:pointer}
+  .check .box{
+    width:20px; height:20px; border-radius:6px; border:1.5px solid #cbd5e1;
+    background:var(--color-surface); display:flex; align-items:center; justify-content:center;
+    transition:.15s; pointer-events:none;
+  }
+  :root[data-theme="dark"] .check .box{border-color:#475569}
+  .check input:focus-visible + .box{outline:2px solid var(--color-primary); outline-offset:2px}
+  .check input:checked + .box{background:var(--color-primary); border-color:var(--color-primary)}
+  .check .box svg{opacity:0; transform:scale(.6); transition:.15s; color:#fff}
+  .check input:checked + .box svg{opacity:1; transform:scale(1)}
+
+  .day-main{
+    flex:1; min-width:0; display:flex; align-items:center; gap:12px;
+    border:none; background:transparent; padding:0; text-align:left; color:inherit;
+  }
+  .date{font-size:15px; font-weight:700; font-variant-numeric:tabular-nums; letter-spacing:.2px; white-space:nowrap}
+  .weekday{font-size:12px; color:var(--color-text-secondary); margin-left:-6px; white-space:nowrap}
+  .meta{font-size:12.5px; color:var(--color-text-secondary); white-space:nowrap}
+  .meta b{color:var(--color-text-main); font-weight:700; font-variant-numeric:tabular-nums}
+  .chip-warn{
+    display:inline-flex; align-items:center; gap:4px; padding:2px 8px; border-radius:999px;
+    background:var(--color-warn-bg-strong); color:var(--color-warn-text);
+    font-size:11px; font-weight:600; white-space:nowrap;
+  }
+  .sizebar{flex:1; min-width:28px; max-width:150px; height:6px; border-radius:999px; background:var(--color-line); margin-left:auto; overflow:hidden}
+  .sizebar i{display:block; height:100%; border-radius:999px; background:#5eead4; transition:.15s}
+  :root[data-theme="dark"] .sizebar i{background:#0d9488}
+  .day.on .sizebar i{background:var(--color-primary)}
+  .day.recent .sizebar i{background:var(--color-warn-gradient)}
+  .chev{
+    width:28px; height:28px; flex:none; border:none; border-radius:8px; background:transparent;
+    color:var(--color-text-secondary); display:flex; align-items:center; justify-content:center;
+    transition:background .15s, transform .2s;
+  }
+  .chev:hover{background:color-mix(in srgb,var(--color-line) 50%,transparent)}
+  .day.open .chev{transform:rotate(180deg)}
+
+  /* 展开明细 */
+  .day-detail{display:none; padding:0 12px 12px 46px}
+  .day.open .day-detail{display:block; animation:detail-in .2s ease-out}
+  @keyframes detail-in{from{opacity:0; transform:translateY(-4px)}to{opacity:1; transform:none}}
+  .detail-box{
+    border-radius:12px; background:var(--color-surface); border:1px solid var(--color-line);
+    padding:10px 14px 8px;
+  }
+  .detail-cap{font-size:11.5px; color:var(--color-text-secondary); padding-bottom:6px}
+  .detail-cap b{color:var(--color-text-main); font-weight:600}
+  .fhead,.frow{
+    display:grid; grid-template-columns:52px 1fr auto; gap:10px; align-items:baseline;
+  }
+  .fhead{font-size:11px; color:var(--color-text-secondary); padding:0 0 5px; border-bottom:1px solid var(--color-line)}
+  .fhead span:nth-child(2){text-align:left}
+  .fhead span:last-child{text-align:right}
+  .frows{max-height:252px; overflow-y:auto; padding-top:4px}
+  .frow{font-size:12.5px; padding:3px 0}
+  .frow .t{font-variant-numeric:tabular-nums; color:var(--color-text-secondary)}
+  .frow .n{font-family:ui-monospace,"Cascadia Mono","Consolas",monospace; font-size:12px; color:var(--color-text-main); overflow:hidden; text-overflow:ellipsis; white-space:nowrap}
+  .frow .s{text-align:right; font-variant-numeric:tabular-nums; color:var(--color-text-secondary)}
+
+  .empty-note{padding:26px 28px; text-align:center; color:var(--color-text-secondary); font-size:13px}
+
+  /* ---------- 底部操作区 ---------- */
+  .foot{
+    display:flex; align-items:center; gap:16px; padding:14px 28px 18px;
+    border-top:1px solid var(--color-line); background:var(--color-surface);
+  }
+  .foot-l{flex:1; min-width:0}
+  .sum{font-size:13.5px; color:var(--color-text-secondary); display:flex; align-items:baseline; gap:6px; flex-wrap:wrap}
+  .sum b{color:var(--color-text-main); font-size:15px; font-weight:700; font-variant-numeric:tabular-nums}
+  .sum .clr{border:none; background:transparent; color:var(--color-text-secondary); font-size:12px; text-decoration:underline; text-underline-offset:2px; padding:0 2px}
+  .sum .clr:hover{color:var(--color-primary-dark)}
+  .trust{display:flex; align-items:center; gap:5px; margin-top:4px; font-size:12px; color:var(--color-text-secondary)}
+  .trust svg{flex:none; color:var(--color-primary)}
+  .foot-r{display:flex; gap:10px; flex:none}
+  .btn{
+    height:44px; padding:0 18px; border-radius:12px; font-size:13.5px; font-weight:600;
+    display:inline-flex; align-items:center; gap:7px; white-space:nowrap;
+    transition:background .15s, border-color .15s, color .15s, opacity .15s, box-shadow .15s;
+    border:1px solid transparent;
+  }
+  .btn:focus-visible{outline:2px solid var(--color-primary); outline-offset:2px}
+  .btn-primary{background:var(--color-primary); color:#fff; box-shadow:0 6px 14px rgb(20 184 166/.25)}
+  .btn-primary:hover:not(:disabled){background:var(--color-primary-dark)}
+  .btn-danger-soft{
+    background:var(--color-danger-bg-soft); border-color:var(--color-danger-border); color:var(--color-danger-text);
+  }
+  .btn-danger-soft:hover:not(:disabled){background:var(--color-danger-bg)}
+  .btn:disabled{background:var(--color-tag-bg); border-color:transparent; color:var(--color-text-secondary); opacity:.8; cursor:not-allowed; box-shadow:none}
+  .btn b{font-variant-numeric:tabular-nums}
+
+  /* 演示 toast */
+  .toast{
+    position:fixed; left:50%; bottom:28px; transform:translateX(-50%) translateY(8px);
+    background:var(--color-text-main); color:var(--color-surface); font-size:12.5px;
+    padding:9px 16px; border-radius:999px; box-shadow:var(--shadow-card-hover);
+    opacity:0; pointer-events:none; transition:.2s; z-index:60; max-width:80vw;
+  }
+  .toast.show{opacity:1; transform:translateX(-50%)}
+
+  /* 窄屏 */
+  @media (max-width:720px){
+    .overview{flex-direction:column; gap:12px}
+    .head,.section-bar,.list,.foot{padding-left:20px; padding-right:20px}
+    .overview{margin:0 20px}
+    .foot{flex-direction:column; align-items:stretch}
+    .foot-r{justify-content:flex-end}
+  }
+</style>
+</head>
+<body>
+<div class="mockbar">
+  <b>设计稿</b> · PowerPoint 自动保存残留弹窗
+  <span class="sep"></span>
+  <button id="btn-light" class="on">浅色</button>
+  <button id="btn-dark">深色</button>
+  <span class="sep"></span>
+  <label><input type="checkbox" id="chk-recent"> 演示「近 7 天有改动」</label>
+</div>
+
+<div class="stage">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <!-- 头部 -->
+    <div class="head">
+      <span class="head-ico" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="12" rx="2"/>
+          <path d="M8 20h8M12 16v4"/>
+          <path d="M7.5 11.5l2.7-2.9 2.1 2 2.4-2.7"/>
+        </svg>
+      </span>
+      <div class="head-txt">
+        <div class="head-title" id="dlg-title">PowerPoint 自动保存残留</div>
+        <div class="head-sub">
+          异常退出时，PowerPoint 会把正在编辑的文稿<b>整份另存一份</b>留在这里——每一份都是完整 PPT，导出成 .pptx 就能直接打开核对。
+        </div>
+      </div>
+      <button class="icon-btn" id="btn-refresh" title="重新扫描" aria-label="重新扫描">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.3L3 16"/><path d="M3 21v-5h5"/></svg>
+      </button>
+      <button class="icon-btn" id="btn-close" title="关闭" aria-label="关闭">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <!-- 总览：数字 + 按天分布柱状图 -->
+    <div class="overview">
+      <div class="stats">
+        <div>
+          <div class="stat-num" id="ov-total">—</div>
+          <div class="stat-lbl" id="ov-total-lbl">合计占用</div>
+        </div>
+        <div class="stat-inline">
+          <div><span class="n" id="ov-count">—</span><span class="l">份完整副本</span></div>
+          <span class="dot-sep">·</span>
+          <div><span class="n" id="ov-days">—</span><span class="l">天</span></div>
+        </div>
+        <div class="stat-lbl" id="ov-span">—</div>
+      </div>
+      <div class="chart-wrap">
+        <div class="chart-cap">
+          <b>每天的副本总量</b>
+          <span>越靠左越旧 · 点柱子可选中那天</span>
+        </div>
+        <div class="chart" id="chart"></div>
+      </div>
+    </div>
+
+    <!-- 按天列表 -->
+    <div class="section-bar">
+      <span class="t">按天查看（越旧的越靠前）</span>
+      <span class="h">勾选某一天 = 选中当天全部副本，可点开看每一次保存</span>
+    </div>
+    <div class="list" id="list"></div>
+
+    <!-- 底部操作区 -->
+    <div class="foot">
+      <div class="foot-l">
+        <div class="sum" id="sum"></div>
+        <div class="trust">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+          <span>拿不准就先导出：导出的是 .pptx，打开确认后，再回来决定清不清。</span>
+        </div>
+      </div>
+      <div class="foot-r">
+        <button class="btn btn-primary" id="btn-export" disabled>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>
+          导出所选为 .pptx
+        </button>
+        <button class="btn btn-danger-soft" id="btn-clean" disabled>
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>
+          清理所选…
+        </button>
+      </div>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+</div>
+
+<script>
+const RAW = [{"name":"ppt6E8A.tmp","sizeMB":52.5,"ts":1765436292},{"name":"ppt56E2.tmp","sizeMB":50.6,"ts":1765437499},{"name":"ppt1569.tmp","sizeMB":50.6,"ts":1765438050},{"name":"ppt5498.tmp","sizeMB":53.4,"ts":1765438628},{"name":"pptA920.tmp","sizeMB":53.6,"ts":1765440694},{"name":"ppt8B37.tmp","sizeMB":53.6,"ts":1765441582},{"name":"pptAD8D.tmp","sizeMB":53.6,"ts":1765441862},{"name":"pptD05B.tmp","sizeMB":53.6,"ts":1765442210},{"name":"ppt5132.tmp","sizeMB":53.6,"ts":1765442362},{"name":"pptD28F.tmp","sizeMB":53.6,"ts":1765442527},{"name":"ppt3CEA.tmp","sizeMB":53.6,"ts":1765497761},{"name":"pptFF15.tmp","sizeMB":50.2,"ts":1765517577},{"name":"ppt9FB0.tmp","sizeMB":53.3,"ts":1765614918},{"name":"ppt8B2C.tmp","sizeMB":53.3,"ts":1765631201},{"name":"ppt4680.tmp","sizeMB":54.2,"ts":1765673918},{"name":"pptF3F6.tmp","sizeMB":52.8,"ts":1765675547},{"name":"pptD40E.tmp","sizeMB":52.8,"ts":1765679149},{"name":"pptD1C4.tmp","sizeMB":48.0,"ts":1765692237},{"name":"pptD069.tmp","sizeMB":49.8,"ts":1765715203},{"name":"ppt336A.tmp","sizeMB":49.3,"ts":1765761672},{"name":"ppt2A72.tmp","sizeMB":49.3,"ts":1765762078},{"name":"ppt9C93.tmp","sizeMB":49.3,"ts":1765762245},{"name":"ppt9F0A.tmp","sizeMB":45.0,"ts":1765769172},{"name":"pptEA2E.tmp","sizeMB":45.2,"ts":1765773184},{"name":"pptC10E.tmp","sizeMB":45.1,"ts":1765774218},{"name":"ppt5D2A.tmp","sizeMB":45.1,"ts":1765782994},{"name":"pptDF4A.tmp","sizeMB":48.0,"ts":1765794801},{"name":"pptD251.tmp","sizeMB":45.7,"ts":1765796270},{"name":"pptBD33.tmp","sizeMB":45.4,"ts":1765797420},{"name":"ppt675F.tmp","sizeMB":45.5,"ts":1765797621},{"name":"ppt7579.tmp","sizeMB":48.4,"ts":1765799277},{"name":"ppt8237.tmp","sizeMB":48.7,"ts":1765800118},{"name":"ppt202B.tmp","sizeMB":49.1,"ts":1765854376},{"name":"ppt6571.tmp","sizeMB":49.4,"ts":1765854748},{"name":"ppt6B94.tmp","sizeMB":51.3,"ts":1765855119},{"name":"pptB8B6.tmp","sizeMB":49.9,"ts":1765857716},{"name":"ppt73B4.tmp","sizeMB":49.7,"ts":1765858857},{"name":"pptDDE9.tmp","sizeMB":49.7,"ts":1765859343},{"name":"ppt4BED.tmp","sizeMB":52.1,"ts":1765860909},{"name":"ppt93D7.tmp","sizeMB":53.6,"ts":1765874252},{"name":"ppt960C.tmp","sizeMB":53.4,"ts":1765877568},{"name":"ppt1D10.tmp","sizeMB":52.3,"ts":1765877711},{"name":"pptFDDB.tmp","sizeMB":53.5,"ts":1765878754},{"name":"pptA8.tmp","sizeMB":53.6,"ts":1765883178},{"name":"pptDF0B.tmp","sizeMB":53.7,"ts":1765938710},{"name":"ppt2EC0.tmp","sizeMB":57.5,"ts":1765952898},{"name":"pptB861.tmp","sizeMB":57.6,"ts":1765956189},{"name":"pptC61E.tmp","sizeMB":57.5,"ts":1765958884},{"name":"pptF8CF.tmp","sizeMB":57.5,"ts":1766038339},{"name":"ppt47E1.tmp","sizeMB":57.5,"ts":1766043037},{"name":"ppt295F.tmp","sizeMB":57.3,"ts":1766053075},{"name":"ppt7F0A.tmp","sizeMB":57.1,"ts":1766055054},{"name":"pptF1E.tmp","sizeMB":56.9,"ts":1766064276},{"name":"ppt8947.tmp","sizeMB":58.4,"ts":1766079385},{"name":"ppt52AA.tmp","sizeMB":58.2,"ts":1766081705},{"name":"ppt44B3.tmp","sizeMB":54.5,"ts":1766082863},{"name":"ppt8653.tmp","sizeMB":55.4,"ts":1766129877},{"name":"pptAB78.tmp","sizeMB":55.4,"ts":1766130325},{"name":"ppt5718.tmp","sizeMB":55.5,"ts":1766130631},{"name":"ppt635B.tmp","sizeMB":55.7,"ts":1766132403},{"name":"pptFCC5.tmp","sizeMB":79.6,"ts":1766393478},{"name":"ppt5342.tmp","sizeMB":79.6,"ts":1766413070},{"name":"ppt4F33.tmp","sizeMB":82.2,"ts":1766426535},{"name":"ppt339F.tmp","sizeMB":174.0,"ts":1766506825},{"name":"ppt7830.tmp","sizeMB":163.2,"ts":1766507840},{"name":"ppt64ED.tmp","sizeMB":162.8,"ts":1766508227}];
+const WD = ['周日','周一','周二','周三','周四','周五','周六'];
+const CHECK_SVG = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+
+const state = { selected: new Set(), expanded: new Set(), recentDemo: false };
+let DAYS = [];
+
+const pad = n => String(n).padStart(2, '0');
+const dateKeyOf = ts => { const d = new Date(ts * 1000); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; };
+const fmtMB = mb => mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : Math.round(mb) + ' MB';
+const fmtFileMB = mb => mb.toFixed(1) + ' MB';
+const hhmm = ts => { const d = new Date(ts * 1000); return pad(d.getHours()) + ':' + pad(d.getMinutes()); };
+const weekdayOf = key => { const [y,m,d] = key.split('-').map(Number); return WD[new Date(y, m-1, d).getDay()]; };
+
+function buildDays() {
+  const map = new Map();
+  for (const f of RAW) {
+    const k = dateKeyOf(f.ts);
+    if (!map.has(k)) map.set(k, []);
+    map.get(k).push(f);
+  }
+  DAYS = [...map.entries()]
+    .sort((a, b) => a[0] < b[0] ? -1 : 1)
+    .map(([date, files]) => {
+      files.sort((a, b) => a.ts - b.ts);
+      return { date, files, count: files.length, total: files.reduce((s, f) => s + f.sizeMB, 0) };
+    });
+}
+const todayKey = (() => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; })();
+const cutoffKey = (() => { const d = new Date(); d.setHours(0,0,0,0); d.setDate(d.getDate() - 6); return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`; })();
+const isRecent = d => d.date >= cutoffKey || (state.recentDemo && DAYS.length && d.date === DAYS[DAYS.length-1].date);
+
+const totalMB = () => DAYS.reduce((s, d) => s + d.total, 0);
+const totalCount = () => DAYS.reduce((s, d) => s + d.count, 0);
+const maxDayMB = () => Math.max(1, ...DAYS.map(d => d.total));
+
+function renderOverview() {
+  document.getElementById('ov-total').textContent = fmtMB(totalMB());
+  document.getElementById('ov-count').textContent = totalCount();
+  document.getElementById('ov-days').textContent = DAYS.length;
+  document.getElementById('ov-span').textContent = DAYS.length ? `${DAYS[0].date} → ${DAYS[DAYS.length-1].date}` : '未发现副本';
+  const max = maxDayMB();
+  document.getElementById('chart').innerHTML = DAYS.map(d => {
+    const h = Math.max(8, Math.round(d.total / max * 62));
+    const cls = ['bar-col', state.selected.has(d.date) ? 'on' : '', isRecent(d) ? 'recent' : ''].join(' ');
+    return `<button class="${cls}" data-date="${d.date}" title="${d.date}（${weekdayOf(d.date)}）· 自动保存 ${d.count} 次 · ${fmtMB(d.total)}"
+      aria-label="${d.date}，自动保存 ${d.count} 次，${fmtMB(d.total)}" aria-pressed="${state.selected.has(d.date)}">
+      <span class="bar-wrap"><span class="bar" style="height:${h}px"></span></span>
+      <span class="bar-date">${d.date.slice(5).replace('-','/')}</span>
+    </button>`;
+  }).join('');
+}
+
+function renderList() {
+  const el = document.getElementById('list');
+  if (!DAYS.length) { el.innerHTML = '<div class="empty-note">没有发现 PowerPoint 自动保存残留，很干净。</div>'; return; }
+  const max = maxDayMB();
+  el.innerHTML = DAYS.map(d => {
+    const on = state.selected.has(d.date);
+    const open = state.expanded.has(d.date);
+    const recent = isRecent(d);
+    const w = Math.max(6, Math.round(d.total / max * 100));
+    const rows = d.files.map(f => `<div class="frow"><span class="t">${hhmm(f.ts)}</span><span class="n">${f.name}</span><span class="s">${fmtFileMB(f.sizeMB)}</span></div>`).join('');
+    return `<div class="day ${on ? 'on' : ''} ${recent ? 'recent' : ''} ${open ? 'open' : ''}" data-date="${d.date}">
+      <div class="rail"><span class="dot"></span></div>
+      <div class="day-card ${on ? 'on' : ''} ${recent ? 'recent' : ''}">
+        <div class="day-head">
+          <label class="check" title="选中这一天的全部副本">
+            <input type="checkbox" ${on ? 'checked' : ''} data-check="${d.date}" aria-label="选中 ${d.date} 的全部副本">
+            <span class="box">${CHECK_SVG}</span>
+          </label>
+          <button class="day-main" data-toggle="${d.date}" aria-expanded="${open}">
+            <span class="date">${d.date}</span>
+            <span class="weekday">${weekdayOf(d.date)}</span>
+            <span class="meta">自动保存 <b>${d.count}</b> 次 · <b>${fmtMB(d.total)}</b></span>
+            ${recent ? '<span class="chip-warn">近 7 天有改动 · 先导出看看再决定</span>' : ''}
+            <span class="sizebar" aria-hidden="true"><i style="width:${w}%"></i></span>
+          </button>
+          <button class="chev" data-toggle="${d.date}" aria-label="${open ? '收起' : '展开'} ${d.date} 的副本明细">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+        </div>
+        <div class="day-detail">
+          <div class="detail-box">
+            <div class="detail-cap">这一天自动保存了 <b>${d.count}</b> 次 —— 每一次都是一份完整副本，点「导出」后可逐个打开核对</div>
+            <div class="fhead"><span>时刻</span><span>文件名</span><span>大小</span></div>
+            <div class="frows">${rows}</div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
+function renderFooter() {
+  const sel = DAYS.filter(d => state.selected.has(d.date));
+  const cnt = sel.reduce((s, d) => s + d.count, 0);
+  const mb = sel.reduce((s, d) => s + d.total, 0);
+  const sum = document.getElementById('sum');
+  if (cnt > 0) {
+    sum.innerHTML = `已选 <b>${sel.length}</b> 天 · <b>${cnt}</b> 次保存 · <b>${fmtMB(mb)}</b>
+      <button class="clr" id="btn-clear">清空选择</button>`;
+    const clr = document.getElementById('btn-clear');
+    if (clr) clr.addEventListener('click', () => { state.selected.clear(); renderAll(); });
+  } else {
+    sum.innerHTML = '勾选某一天，即选中当天全部副本';
+  }
+  document.getElementById('btn-export').disabled = cnt === 0;
+  document.getElementById('btn-clean').disabled = cnt === 0;
+  document.getElementById('btn-export').innerHTML =
+    `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/></svg>` +
+    (cnt > 0 ? `导出所选为 .pptx（${cnt}）` : '导出所选为 .pptx');
+  document.getElementById('btn-clean').innerHTML =
+    `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6"/></svg>` +
+    (cnt > 0 ? `清理所选…（${cnt}）` : '清理所选…');
+}
+
+function renderAll() { renderOverview(); renderList(); renderFooter(); }
+
+let toastTimer = null;
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2400);
+}
+
+/* 事件委托 */
+document.getElementById('chart').addEventListener('click', e => {
+  const btn = e.target.closest('.bar-col'); if (!btn) return;
+  const date = btn.dataset.date;
+  state.selected.has(date) ? state.selected.delete(date) : state.selected.add(date);
+  renderAll();
+});
+document.getElementById('list').addEventListener('change', e => {
+  const input = e.target.closest('input[data-check]'); if (!input) return;
+  const date = input.dataset.check;
+  input.checked ? state.selected.add(date) : state.selected.delete(date);
+  renderAll();
+});
+document.getElementById('list').addEventListener('click', e => {
+  const btn = e.target.closest('[data-toggle]'); if (!btn) return;
+  const date = btn.dataset.toggle;
+  state.expanded.has(date) ? state.expanded.delete(date) : state.expanded.add(date);
+  renderAll();
+});
+document.getElementById('chk-recent').addEventListener('change', e => {
+  state.recentDemo = e.target.checked; renderAll();
+});
+document.getElementById('btn-refresh').addEventListener('click', function () {
+  this.classList.remove('spin'); void this.offsetWidth; this.classList.add('spin');
+  setTimeout(() => toast('设计稿演示：重新扫描完成（只读）'), 500);
+});
+document.getElementById('btn-close').addEventListener('click', () => toast('设计稿演示：关闭弹窗，回到「高级 · PowerPoint 自动保存残留」卡片'));
+document.getElementById('btn-export').addEventListener('click', () => toast('设计稿演示：下一步弹出文件夹选择框 → 导出为 .pptx（不覆盖同名文件）'));
+document.getElementById('btn-clean').addEventListener('click', () => toast('设计稿演示：下一步弹出红色确认弹窗（先导出看看 / 我已确认，永久删除）'));
+
+/* 预览工具条：浅色 / 深色 */
+const btnLight = document.getElementById('btn-light'), btnDark = document.getElementById('btn-dark');
+function setTheme(t) {
+  if (t === 'dark') document.documentElement.dataset.theme = 'dark';
+  else document.documentElement.dataset.theme = 'light';
+  btnLight.classList.toggle('on', t !== 'dark');
+  btnDark.classList.toggle('on', t === 'dark');
+}
+btnLight.addEventListener('click', () => setTheme('light'));
+btnDark.addEventListener('click', () => setTheme('dark'));
+
+/* 初始化 + 查询参数预设状态（?state=selected|recent&theme=dark） */
+const params = new URLSearchParams(location.search);
+if (params.get('theme') === 'dark') setTheme('dark');
+buildDays();
+if (params.get('state') === 'selected' && DAYS.length) {
+  state.selected.add(DAYS[0].date);
+  if (DAYS[4]) state.selected.add(DAYS[4].date);
+  state.expanded.add(DAYS[0].date);
+} else if (DAYS.length) {
+  state.expanded.add(DAYS[0].date);
+}
+if (params.get('state') === 'recent') {
+  state.recentDemo = true;
+  document.getElementById('chk-recent').checked = true;
+}
+renderAll();
+if (params.get('state') === 'recent' && DAYS.length) {
+  const last = DAYS[DAYS.length - 1].date;
+  state.expanded.add(last);
+  renderAll();
+  const listEl = document.getElementById('list');
+  listEl.scrollTop = listEl.scrollHeight;
+}
+</script>
+</body>
+</html>

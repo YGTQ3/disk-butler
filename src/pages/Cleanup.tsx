@@ -106,6 +106,18 @@ function buildPptDayGroups(files: PptTmpFile[]): PptDayGroup[] {
     });
 }
 
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+function weekdayOfDate(dateKey: string): string {
+  const [y, m, d] = dateKey.split("-").map(Number);
+  return WEEKDAYS[new Date(y, m - 1, d).getDay()];
+}
+
+function hhmmOf(sec: number): string {
+  const d = new Date(sec * 1000);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
 /** AppData 孤儿残留（已卸载软件遗留目录） */
 interface OrphanEntry {
   path: string;
@@ -320,6 +332,10 @@ export default function Cleanup() {
   const pptSelectedSize = useMemo(
     () => pptSelectedDays.reduce((s, d) => s + d.size, 0),
     [pptSelectedDays],
+  );
+  const pptMaxDaySize = useMemo(
+    () => Math.max(1, ...pptDays.map((d) => d.size)),
+    [pptDays],
   );
   const pptBusy = pptPhase === "scanning" || pptPhase === "exporting" || pptPhase === "cleaning";
 
@@ -1854,7 +1870,7 @@ export default function Cleanup() {
             )}
           </AnimatePresence>
 
-          {/* PowerPoint 自动保存残留 · 按天列表弹窗（内容多 → 独立弹窗承载，旧→新） */}
+          {/* PowerPoint 自动保存残留 · 按天列表弹窗（内容多 → 独立弹窗承载，按 HTML 设计稿） */}
           <AnimatePresence>
             {pptOpen && pptScan && (pptPhase === "ready" || pptPhase === "exporting" || pptPhase === "cleaning") && (
               <motion.div
@@ -1868,137 +1884,334 @@ export default function Cleanup() {
                   initial={{ scale: 0.94, y: 10 }}
                   animate={{ scale: 1, y: 0 }}
                   exit={{ scale: 0.94, y: 10 }}
-                  className="flex max-h-[86%] w-full max-w-2xl flex-col rounded-2xl bg-[var(--color-surface)] shadow-[var(--shadow-card-hover)]"
+                  className="flex max-h-[88%] w-full max-w-[860px] flex-col overflow-hidden rounded-3xl bg-[var(--color-surface)] shadow-[var(--shadow-card-hover)]"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  {/* 头部：标题 + 总览 + 重新扫描/关闭 */}
-                  <div className="flex items-start gap-3 px-7 pt-6 pb-4">
-                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--color-primary-soft)]">
-                      <Box size={22} className="text-[var(--color-primary-dark)]" />
+                  {/* 头部：图标 + 标题 + 「是什么」一句话 + 重新扫描/关闭 */}
+                  <div className="flex items-start gap-3.5 px-7 pt-6 pb-4">
+                    <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] bg-[var(--color-primary-soft)] text-[var(--color-primary-dark)]">
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                        <rect x="3" y="4" width="18" height="12" rx="2" />
+                        <path d="M8 20h8M12 16v4" />
+                        <path d="M7.5 11.5l2.7-2.9 2.1 2 2.4-2.7" />
+                      </svg>
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="text-lg font-semibold">PowerPoint 自动保存残留</div>
-                      <div className="mt-0.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
-                        共 <b className="text-[var(--color-text-main)]">{pptDays.length}</b> 天 ·{" "}
-                        <b className="text-[var(--color-text-main)]">{pptScan.totalCount}</b> 个副本 · 合计{" "}
-                        <b className="text-[var(--color-text-main)]">{formatBytes(pptScan.totalSize)}</b>
-                        <span className="ml-2 break-all">位置：{pptScan.dir}</span>
+                      <div className="text-xl font-bold leading-[1.35] tracking-[.2px]">
+                        PowerPoint 自动保存残留
+                      </div>
+                      <div className="mt-0.5 text-[13px] leading-relaxed text-[var(--color-text-secondary)]">
+                        异常退出时，PowerPoint 会把正在编辑的文稿
+                        <b className="font-semibold text-[var(--color-text-main)]">整份另存一份</b>
+                        留在这里——每一份都是完整 PPT，导出成 .pptx 就能直接打开核对。
                       </div>
                     </div>
                     <button
                       onClick={() => void startPptScan()}
                       disabled={pptBusy}
                       title="重新扫描"
-                      className="shrink-0 rounded-lg p-1.5 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                      className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)] disabled:opacity-50"
                     >
-                      <RotateCcw size={16} />
+                      <RotateCcw size={17} />
                     </button>
                     <button
                       onClick={closePptModal}
                       disabled={pptBusy}
                       title="关闭"
-                      className="shrink-0 rounded-lg p-1.5 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)] disabled:opacity-50"
+                      className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)] disabled:opacity-50"
                     >
                       <X size={18} />
                     </button>
                   </div>
 
-                  {pptScan.powerpointRunning && (
-                    <div className="mx-7 mb-3 flex items-start gap-1.5 rounded-lg bg-warn-bg px-3 py-2 text-xs leading-relaxed text-warn-text">
-                      <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-                      检测到 PowerPoint 正在运行：正在编辑的副本可能被占用（清理时会自动跳过），建议先关闭
-                      PowerPoint 再导出或清理。
+                  {/* 总览：大数字 + 按天分布柱状图（可点柱子选天） */}
+                  {pptDays.length > 0 && (
+                    <div className="mx-7 flex items-stretch gap-6 rounded-2xl bg-[var(--color-bg)] px-5 py-4">
+                      <div className="flex min-w-[172px] flex-col justify-center gap-2.5">
+                        <div>
+                          <div className="text-2xl font-bold leading-[1.15] tracking-[-.2px]">
+                            {formatBytes(pptScan.totalSize)}
+                          </div>
+                          <div className="mt-0.5 text-xs text-[var(--color-text-secondary)]">合计占用</div>
+                        </div>
+                        <div className="flex items-baseline gap-2">
+                          <div>
+                            <span className="text-[15px] font-bold tabular-nums">{pptScan.totalCount}</span>
+                            <span className="ml-[3px] text-[11.5px] text-[var(--color-text-secondary)]">份完整副本</span>
+                          </div>
+                          <span className="text-[var(--color-line)]">·</span>
+                          <div>
+                            <span className="text-[15px] font-bold tabular-nums">{pptDays.length}</span>
+                            <span className="ml-[3px] text-[11.5px] text-[var(--color-text-secondary)]">天</span>
+                          </div>
+                        </div>
+                        <div className="text-xs text-[var(--color-text-secondary)]">
+                          {pptDays[0].date} → {pptDays[pptDays.length - 1].date}
+                        </div>
+                      </div>
+                      <div className="flex min-w-0 flex-1 flex-col">
+                        <div className="mb-0.5 flex items-baseline justify-between text-[11.5px] text-[var(--color-text-secondary)]">
+                          <b className="text-xs font-semibold text-[var(--color-text-main)]">每天的副本总量</b>
+                          <span>越靠左越旧 · 点柱子可选中那天</span>
+                        </div>
+                        <div className="relative flex h-[86px] items-stretch gap-1.5">
+                          <span
+                            className="pointer-events-none absolute inset-x-0 bottom-[15px] h-px bg-[var(--color-line)] opacity-70"
+                            aria-hidden="true"
+                          />
+                          {pptDays.map((d) => {
+                            const on = pptChecked.has(d.date);
+                            const h = Math.max(8, Math.round((d.size / pptMaxDaySize) * 62));
+                            return (
+                              <button
+                                key={d.date}
+                                onClick={() => togglePptDay(d.date)}
+                                disabled={pptBusy}
+                                aria-pressed={on}
+                                title={`${d.date}（${weekdayOfDate(d.date)}）· 自动保存 ${d.files.length} 次 · ${formatBytes(d.size)}`}
+                                className="group flex min-w-0 flex-1 flex-col items-center justify-end gap-1 rounded-lg disabled:cursor-not-allowed"
+                              >
+                                <span className="flex w-full flex-1 items-end justify-center">
+                                  <span
+                                    className="w-[62%] min-w-[8px] max-w-[20px] origin-bottom rounded-t-md rounded-b-[3px] transition-all group-hover:scale-y-[1.04]"
+                                    style={{
+                                      height: `${h}px`,
+                                      backgroundColor: on
+                                        ? "var(--color-primary-dark)"
+                                        : d.recent
+                                          ? "var(--color-warn-gradient)"
+                                          : "color-mix(in srgb, var(--color-primary) 42%, transparent)",
+                                    }}
+                                  />
+                                </span>
+                                <span
+                                  className={[
+                                    "text-[10.5px] leading-none tabular-nums",
+                                    on
+                                      ? "font-semibold text-[var(--color-primary-dark)]"
+                                      : "text-[var(--color-text-secondary)]",
+                                  ].join(" ")}
+                                >
+                                  {d.date.slice(5).replace("-", "/")}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
                     </div>
                   )}
 
-                  {/* 列表主体（独立滚动） */}
+                  {/* 按天列表标题 */}
+                  <div className="flex items-baseline justify-between px-7 pt-4 pb-2">
+                    <span className="text-[13px] font-semibold">按天查看（越旧的越靠前）</span>
+                    <span className="text-[11.5px] text-[var(--color-text-secondary)]">
+                      勾选某一天 = 选中当天全部副本，可点开看每一次保存
+                    </span>
+                  </div>
+
+                  {/* 时间轴列表（独立滚动） */}
                   {pptDays.length === 0 ? (
-                    <div className="px-7 pb-6 text-center text-sm text-[var(--color-text-secondary)]">
+                    <div className="px-7 pb-6 text-center text-[13px] text-[var(--color-text-secondary)]">
                       没有发现 PowerPoint 自动保存残留，很干净。
                     </div>
                   ) : (
-                    <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-7 pb-2">
-                      {pptDays.map((d) => {
+                    <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-1.5">
+                      {pptDays.map((d, idx) => {
                         const on = pptChecked.has(d.date);
                         const open = pptExpanded.has(d.date);
+                        const w = Math.max(6, Math.round((d.size / pptMaxDaySize) * 100));
                         return (
-                          <div
-                            key={d.date}
-                            className={[
-                              "rounded-xl border transition-colors",
-                              on
-                                ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)]"
-                                : "border-transparent bg-[var(--color-bg)]",
-                            ].join(" ")}
-                          >
-                            <div className="flex items-center gap-3 px-4 py-3">
-                              <input
-                                type="checkbox"
-                                checked={on}
-                                disabled={pptBusy}
-                                onChange={() => togglePptDay(d.date)}
-                                className="h-4 w-4 shrink-0 accent-[var(--color-primary)]"
-                              />
-                              <button
-                                onClick={() =>
-                                  setPptExpanded((cur) => {
-                                    const s = new Set(cur);
-                                    if (s.has(d.date)) s.delete(d.date);
-                                    else s.add(d.date);
-                                    return s;
-                                  })
-                                }
-                                className="flex min-w-0 flex-1 items-center gap-3 text-left"
-                              >
-                                <span className="w-[6.5rem] shrink-0 text-sm font-semibold tracking-wide text-[var(--color-text-main)]">
-                                  {d.date}
-                                </span>
-                                <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">
-                                  {d.files.length} 个 ·{" "}
-                                  <b className="text-[var(--color-text-main)]">{formatBytes(d.size)}</b>
-                                </span>
-                                {d.recent && (
-                                  <span className="shrink-0 rounded-full bg-warn-bg-strong px-2 py-0.5 text-[10px] font-medium text-warn-text">
-                                    近 7 天有改动 · 不建议删，先导出确认
-                                  </span>
-                                )}
-                                <ChevronDown
-                                  size={15}
+                          <div key={d.date} className="flex gap-2.5">
+                            {/* 时间轴导轨 + 圆点 */}
+                            <div className="relative w-[18px] shrink-0" aria-hidden="true">
+                              {pptDays.length > 1 && (
+                                <span
                                   className={[
-                                    "ml-auto shrink-0 text-[var(--color-text-secondary)] transition-transform",
-                                    open ? "rotate-180" : "",
+                                    "absolute left-2 w-0.5 bg-[var(--color-line)]",
+                                    idx === 0
+                                      ? "top-[26px] bottom-0"
+                                      : idx === pptDays.length - 1
+                                        ? "top-0 h-[26px]"
+                                        : "top-0 bottom-0",
                                   ].join(" ")}
                                 />
-                              </button>
+                              )}
+                              <span
+                                className="absolute top-[22px] left-1 h-2.5 w-2.5 rounded-full border-2 transition-colors"
+                                style={{
+                                  borderColor: on
+                                    ? "var(--color-primary)"
+                                    : d.recent
+                                      ? "var(--color-warn-gradient)"
+                                      : "var(--color-line)",
+                                  backgroundColor: on
+                                    ? "var(--color-primary)"
+                                    : d.recent
+                                      ? "var(--color-warn-bg)"
+                                      : "var(--color-surface)",
+                                }}
+                              />
                             </div>
-                            {open && (
-                              <div className="mx-4 mb-3 rounded-lg bg-[var(--color-surface)] px-3.5 py-2.5 shadow-[var(--shadow-card)]">
-                                <div className="grid grid-cols-[1fr_5rem_3rem] gap-x-3 border-b border-[var(--color-line)] pb-1.5 text-[11px] text-[var(--color-text-secondary)]">
-                                  <span>文件名</span>
-                                  <span className="text-right">大小</span>
-                                  <span className="text-right">时刻</span>
-                                </div>
-                                <ul className="max-h-52 space-y-1 overflow-y-auto pt-1.5">
-                                  {d.files.map((f) => (
-                                    <li
-                                      key={f.name}
-                                      className="grid grid-cols-[1fr_5rem_3rem] items-baseline gap-x-3 text-xs"
+
+                            <div
+                              className={[
+                                "mb-2.5 min-w-0 flex-1 rounded-[14px] border-[1.5px] transition-colors",
+                                on
+                                  ? "border-[var(--color-primary)]"
+                                  : d.recent
+                                    ? "border-transparent"
+                                    : "border-transparent hover:shadow-[var(--shadow-card)]",
+                              ].join(" ")}
+                              style={{
+                                background: on
+                                  ? "color-mix(in srgb, var(--color-primary-soft) 42%, var(--color-surface))"
+                                  : "var(--color-bg)",
+                                boxShadow: d.recent && !on ? "inset 3px 0 0 var(--color-warn-gradient)" : undefined,
+                              }}
+                            >
+                              <div className="flex items-center gap-3 py-[11px] pr-3 pl-3.5">
+                                {/* 自定义复选框：整行任何一处点击都能选；这里只负责勾选 */}
+                                <label className="relative block h-5 w-5 shrink-0 cursor-pointer">
+                                  <input
+                                    type="checkbox"
+                                    checked={on}
+                                    disabled={pptBusy}
+                                    onChange={() => togglePptDay(d.date)}
+                                    aria-label={`选中 ${d.date} 的全部副本`}
+                                    className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+                                  />
+                                  <span
+                                    className="pointer-events-none flex h-5 w-5 items-center justify-center rounded-md border-[1.5px] transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--color-primary)]"
+                                    style={{
+                                      borderColor: on
+                                        ? "var(--color-primary)"
+                                        : "color-mix(in srgb, var(--color-text-secondary) 40%, transparent)",
+                                      backgroundColor: on ? "var(--color-primary)" : "var(--color-surface)",
+                                    }}
+                                  >
+                                    <svg
+                                      width="12"
+                                      height="12"
+                                      viewBox="0 0 24 24"
+                                      fill="none"
+                                      stroke="currentColor"
+                                      strokeWidth="3"
+                                      strokeLinecap="round"
+                                      strokeLinejoin="round"
+                                      className={[
+                                        "text-white transition-all",
+                                        on ? "scale-100 opacity-100" : "scale-75 opacity-0",
+                                      ].join(" ")}
+                                      aria-hidden="true"
                                     >
-                                      <span className="truncate font-mono text-[var(--color-text-main)]">{f.name}</span>
-                                      <span className="text-right text-[var(--color-text-secondary)]">
-                                        {formatBytes(f.size)}
-                                      </span>
-                                      <span className="text-right tabular-nums text-[var(--color-text-secondary)]">
-                                        {new Date(f.modified * 1000).toLocaleTimeString("zh-CN", {
-                                          hour: "2-digit",
-                                          minute: "2-digit",
-                                        })}
-                                      </span>
-                                    </li>
-                                  ))}
-                                </ul>
+                                      <path d="M5 12.5l4.5 4.5L19 7.5" />
+                                    </svg>
+                                  </span>
+                                </label>
+
+                                <button
+                                  onClick={() =>
+                                    setPptExpanded((cur) => {
+                                      const s = new Set(cur);
+                                      if (s.has(d.date)) s.delete(d.date);
+                                      else s.add(d.date);
+                                      return s;
+                                    })
+                                  }
+                                  aria-expanded={open}
+                                  className="flex min-w-0 flex-1 items-center gap-3 border-none bg-transparent p-0 text-left text-inherit"
+                                >
+                                  <span className="whitespace-nowrap text-[15px] font-bold tracking-[.2px] tabular-nums">
+                                    {d.date}
+                                  </span>
+                                  <span className="-ml-1.5 whitespace-nowrap text-xs text-[var(--color-text-secondary)]">
+                                    {weekdayOfDate(d.date)}
+                                  </span>
+                                  <span className="whitespace-nowrap text-[12.5px] text-[var(--color-text-secondary)]">
+                                    自动保存{" "}
+                                    <b className="font-bold text-[var(--color-text-main)] tabular-nums">{d.files.length}</b> 次 ·{" "}
+                                    <b className="font-bold text-[var(--color-text-main)] tabular-nums">{formatBytes(d.size)}</b>
+                                  </span>
+                                  {d.recent && (
+                                    <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--color-warn-bg-strong)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-warn-text)]">
+                                      近 7 天有改动 · 先导出看看再决定
+                                    </span>
+                                  )}
+                                  <span
+                                    className="ml-auto h-1.5 min-w-[28px] max-w-[150px] flex-1 overflow-hidden rounded-full bg-[var(--color-line)]"
+                                    aria-hidden="true"
+                                  >
+                                    <span
+                                      className="block h-full rounded-full transition-all"
+                                      style={{
+                                        width: `${w}%`,
+                                        backgroundColor: on
+                                          ? "var(--color-primary)"
+                                          : d.recent
+                                            ? "var(--color-warn-gradient)"
+                                            : "color-mix(in srgb, var(--color-primary) 42%, transparent)",
+                                      }}
+                                    />
+                                  </span>
+                                </button>
+                                <button
+                                  onClick={() =>
+                                    setPptExpanded((cur) => {
+                                      const s = new Set(cur);
+                                      if (s.has(d.date)) s.delete(d.date);
+                                      else s.add(d.date);
+                                      return s;
+                                    })
+                                  }
+                                  aria-label={`${open ? "收起" : "展开"} ${d.date} 的副本明细`}
+                                  className={[
+                                    "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] transition-all hover:bg-[var(--color-line)]",
+                                    open ? "rotate-180" : "",
+                                  ].join(" ")}
+                                >
+                                  <ChevronDown size={15} />
+                                </button>
                               </div>
-                            )}
+
+                              {open && (
+                                <div className="px-3 pb-3 pl-[46px]">
+                                  <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] px-3.5 pt-2.5 pb-2">
+                                    <div className="pb-1.5 text-[11.5px] text-[var(--color-text-secondary)]">
+                                      这一天自动保存了{" "}
+                                      <b className="font-semibold text-[var(--color-text-main)]">{d.files.length}</b> 次
+                                      —— 每一次都是一份完整副本，点「导出」后可逐个打开核对
+                                    </div>
+                                    <div className="grid grid-cols-[52px_1fr_auto] items-baseline gap-2.5 border-b border-[var(--color-line)] pb-[5px] text-[11px] text-[var(--color-text-secondary)]">
+                                      <span>时刻</span>
+                                      <span>文件名</span>
+                                      <span className="text-right">大小</span>
+                                    </div>
+                                    <div className="max-h-[252px] overflow-y-auto pt-1">
+                                      {d.files.map((f) => (
+                                        <div
+                                          key={f.name}
+                                          className="grid grid-cols-[52px_1fr_auto] items-baseline gap-2.5 py-[3px] text-[12.5px]"
+                                        >
+                                          <span className="text-[var(--color-text-secondary)] tabular-nums">
+                                            {hhmmOf(f.modified)}
+                                          </span>
+                                          <span
+                                            className="truncate text-xs text-[var(--color-text-main)]"
+                                            style={{ fontFamily: "ui-monospace, 'Cascadia Mono', Consolas, monospace" }}
+                                          >
+                                            {f.name}
+                                          </span>
+                                          <span className="text-right text-[var(--color-text-secondary)] tabular-nums">
+                                            {formatBytes(f.size)}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  </div>
+                                </div>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
@@ -2007,7 +2220,7 @@ export default function Cleanup() {
 
                   {/* 导出 / 清理反馈 */}
                   {pptMsg && (
-                    <div className="mx-7 mt-2 rounded-xl bg-[var(--color-primary-soft)] px-4 py-2.5 text-xs leading-relaxed">
+                    <div className="mx-7 mt-1 mb-1 rounded-xl bg-[var(--color-primary-soft)] px-4 py-2.5 text-xs leading-relaxed">
                       {pptMsg}
                       {pptExport && pptExport.exportedCount > 0 && (
                         <button
@@ -2020,12 +2233,12 @@ export default function Cleanup() {
                     </div>
                   )}
                   {pptError && (
-                    <div className="mx-7 mt-2 rounded-xl bg-warn-bg-strong px-4 py-2.5 text-xs text-warn-text">
+                    <div className="mx-7 mt-1 mb-1 rounded-xl bg-[var(--color-warn-bg-strong)] px-4 py-2.5 text-xs text-[var(--color-warn-text)]">
                       {pptError}
                     </div>
                   )}
                   {(pptPhase === "exporting" || pptPhase === "cleaning") && (
-                    <div className="mx-7 mt-2 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-4 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                    <div className="mx-7 mt-1 mb-1 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-4 py-2.5 text-xs text-[var(--color-text-secondary)]">
                       <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
                       {pptPhase === "exporting"
                         ? `正在导出 ${pptSelectedNames.length} 个副本（${formatBytes(pptSelectedSize)}），大文件请稍等……`
@@ -2033,41 +2246,97 @@ export default function Cleanup() {
                     </div>
                   )}
 
-                  {/* 底部操作条 */}
-                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--color-line)] px-7 py-4">
-                    <span className="text-xs text-[var(--color-text-secondary)]">
-                      {pptSelectedNames.length > 0 ? (
-                        <>
-                          已选 <b className="text-[var(--color-text-main)]">{pptSelectedDays.length}</b> 天 ·{" "}
-                          <b className="text-[var(--color-text-main)]">{pptSelectedNames.length}</b> 个 ·{" "}
-                          <b className="text-[var(--color-text-main)]">{formatBytes(pptSelectedSize)}</b>
-                        </>
-                      ) : (
-                        "勾选某一天即选中当天全部副本"
-                      )}
-                    </span>
-                    {pptSelectedNames.length > 0 && !pptBusy && (
-                      <button
-                        onClick={() => setPptChecked(new Set())}
-                        className="text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:underline"
-                      >
-                        清空选择
-                      </button>
-                    )}
-                    <div className="ml-auto flex items-center gap-2">
+                  {/* 底部操作区：已选汇总 + 信任引导 + 导出/清理 */}
+                  <div className="flex items-center gap-4 border-t border-[var(--color-line)] bg-[var(--color-surface)] px-7 pt-3.5 pb-[18px]">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-1.5 text-[13.5px] text-[var(--color-text-secondary)]">
+                        {pptSelectedNames.length > 0 ? (
+                          <>
+                            已选{" "}
+                            <b className="text-[15px] font-bold text-[var(--color-text-main)] tabular-nums">
+                              {pptSelectedDays.length}
+                            </b>{" "}
+                            天 ·{" "}
+                            <b className="text-[15px] font-bold text-[var(--color-text-main)] tabular-nums">
+                              {pptSelectedNames.length}
+                            </b>{" "}
+                            次保存 ·{" "}
+                            <b className="text-[15px] font-bold text-[var(--color-text-main)] tabular-nums">
+                              {formatBytes(pptSelectedSize)}
+                            </b>
+                            {!pptBusy && (
+                              <button
+                                onClick={() => setPptChecked(new Set())}
+                                className="px-0.5 text-xs text-[var(--color-text-secondary)] underline underline-offset-2 hover:text-[var(--color-primary-dark)]"
+                              >
+                                清空选择
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          "勾选某一天，即选中当天全部副本"
+                        )}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-xs text-[var(--color-text-secondary)]">
+                        <svg
+                          width="13"
+                          height="13"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          className="shrink-0 text-[var(--color-primary)]"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z" />
+                          <path d="M9 12l2 2 4-4" />
+                        </svg>
+                        <span>拿不准就先导出：导出的是 .pptx，打开确认后，再回来决定清不清。</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-none gap-2.5">
                       <button
                         onClick={() => void doPptExport()}
                         disabled={pptSelectedNames.length === 0 || pptBusy}
-                        className="rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                        className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--color-primary)] px-[18px] text-[13.5px] font-semibold whitespace-nowrap text-white shadow-[0_6px_14px_rgb(20_184_166/.25)] transition-colors hover:bg-[var(--color-primary-dark)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:cursor-not-allowed disabled:bg-[var(--color-tag-bg)] disabled:text-[var(--color-text-secondary)] disabled:opacity-80 disabled:shadow-none"
                       >
-                        导出所选为 .pptx（{pptSelectedNames.length}）
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 3v12M7 10l5 5 5-5" />
+                          <path d="M4 21h16" />
+                        </svg>
+                        {pptSelectedNames.length > 0 ? `导出所选为 .pptx（${pptSelectedNames.length}）` : "导出所选为 .pptx"}
                       </button>
                       <button
                         onClick={() => setPptPhase("confirm")}
                         disabled={pptSelectedNames.length === 0 || pptBusy}
-                        className="rounded-xl bg-danger px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-danger-dark disabled:opacity-50"
+                        className="inline-flex h-11 items-center gap-1.5 rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg-soft)] px-[18px] text-[13.5px] font-semibold whitespace-nowrap text-[var(--color-danger-text)] transition-colors hover:bg-[var(--color-danger-bg)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary)] disabled:cursor-not-allowed disabled:border-transparent disabled:bg-[var(--color-tag-bg)] disabled:text-[var(--color-text-secondary)] disabled:opacity-80"
                       >
-                        清理所选（{pptSelectedNames.length}）
+                        <svg
+                          width="15"
+                          height="15"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6M10 11v6M14 11v6" />
+                        </svg>
+                        {pptSelectedNames.length > 0 ? `清理所选…（${pptSelectedNames.length}）` : "清理所选…"}
                       </button>
                     </div>
                   </div>
