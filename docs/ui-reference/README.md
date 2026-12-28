@@ -15,6 +15,11 @@
 - **左**：`flex-1 rounded-xl bg-bg p-3.5` 明细区。每行 `flex items-center justify-between`，**数字用更黑更粗字体** `<b class="text-sm text-[var(--color-text-main)]">`，标签用 `text-secondary`，形成对比、一眼看清。
 - **右**：`w-56 rounded-xl bg-[var(--color-primary-soft)] p-4 text-center` **绿色底面板**，内含「预计可释放」大字 + **清理按钮就放在这个绿框里**（`w-full bg-primary`）。不适用的徽章（如"微软推荐"）按功能取舍，不强加。
 
+## 内容多 ⇒ 独立弹窗承载（经用户要求 · 2026-12-28 · 缘由=PowerPoint 残留卡片内联列表可读性差）
+- 高级功能的**额外清单/明细**（如按天分组的文件列表、可展开行、批量勾选）**不要塞进内联卡片**；卡片本体只做「入口 + 摘要 + 一个按钮」，内容一律起独立弹窗。
+- 宽弹窗范式：`max-w-2xl` + `flex max-h-[86%] flex-col rounded-2xl bg-surface`（与现有弹窗同圆角/阴影/遮罩/淡入缩放），三段式：**头部**（图标块 + 标题 + 一行总览 + 重扫/关闭图标按钮）→ **主体**（`min-h-0 flex-1 overflow-y-auto` 独立滚动，行内信息用列对齐/等宽字体/选中高亮）→ **底部固定操作条**（`border-t` + 左侧已选汇总 + 右侧操作按钮）。
+- 反馈/错误条（导出成功+打开文件夹、告警）放在主体与底部操作条之间；确认清理与完成仍走标准弹窗（红色确认 / 完成庆祝）。
+
 ## 累计记账
 所有清理路径（普通/DISM/系统级/新增）后端都必须 `stats::record(&app, freed)`，前端清完 `loadStats()`，让释放量并入历史累计。
 

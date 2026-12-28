@@ -18,6 +18,7 @@ import {
   Wrench,
   FolderOpen,
   Box,
+  X,
 } from "lucide-react";
 import {
   CleanupItem,
@@ -262,7 +263,8 @@ export default function Cleanup() {
     }
   }
 
-  // 高级 · PowerPoint 自动保存残留（按天分组 / 导出 .pptx / 二次确认清理）
+  // 高级 · PowerPoint 自动保存残留：卡片只做入口；按天列表/勾选/导出/清理都在独立弹窗里
+  const [pptOpen, setPptOpen] = useState(false);
   const [pptPhase, setPptPhase] = useState<PptPhase>("idle");
   const [pptScan, setPptScan] = useState<PptTmpScan | null>(null);
   const [pptChecked, setPptChecked] = useState<Set<string>>(new Set());
@@ -273,6 +275,7 @@ export default function Cleanup() {
   const [pptError, setPptError] = useState("");
 
   async function startPptScan() {
+    setPptOpen(true);
     setPptPhase("scanning");
     setPptError("");
     setPptMsg("");
@@ -287,7 +290,22 @@ export default function Cleanup() {
     } catch (e) {
       setPptError(String(e));
       setPptPhase(pptScan ? "ready" : "idle");
+      setPptOpen(false);
     }
+  }
+
+  /** 打开已扫描的残留列表弹窗（不重扫、保留勾选） */
+  function openPptList() {
+    if (!pptScan || pptPhase === "scanning" || pptPhase === "exporting" || pptPhase === "cleaning") return;
+    setPptError("");
+    setPptOpen(true);
+    if (pptPhase !== "confirm" && pptPhase !== "done") setPptPhase("ready");
+  }
+
+  function closePptModal() {
+    if (pptPhase === "scanning" || pptPhase === "exporting" || pptPhase === "cleaning") return;
+    setPptOpen(false);
+    if (pptPhase === "confirm" || pptPhase === "done") setPptPhase(pptScan ? "ready" : "idle");
   }
 
   const pptDays = useMemo(() => (pptScan ? buildPptDayGroups(pptScan.files) : []), [pptScan]);
@@ -362,6 +380,11 @@ export default function Cleanup() {
         names: pptSelectedNames,
       });
       setPptClean(r);
+      setPptMsg(
+        `已清理 ${r.removed} 个副本，释放 ${formatBytes(r.freed)}` +
+          (r.skipped > 0 ? `；${r.skipped} 个被占用已跳过` : "") +
+          "。",
+      );
       loadStats();
       const s = await invoke<PptTmpScan>("scan_powerpoint_tmp");
       setPptScan(s);
@@ -1000,7 +1023,7 @@ export default function Cleanup() {
               </div>
             </div>
 
-            {/* 高级 · PowerPoint 自动保存残留（按天分组 / 导出 .pptx / 二次确认清理） */}
+            {/* 高级 · PowerPoint 自动保存残留——卡片只做入口，按天列表/选择放在独立弹窗里 */}
             <div className="mb-6">
               <div className="mb-2 flex items-center gap-2">
                 <span className="flex items-center gap-1.5 text-sm font-semibold">
@@ -1014,11 +1037,9 @@ export default function Cleanup() {
               <div className="rounded-2xl bg-[var(--color-surface)] p-4 shadow-[var(--shadow-card)]">
                 <div className="text-xs leading-relaxed text-[var(--color-text-secondary)]">
                   PowerPoint 自动保存 / 崩溃恢复会在 <code>%APPDATA%\Microsoft\PowerPoint</code> 留下完整副本（.tmp，本质就是
-                  pptx）。这里按「天」列出这些残留（
-                  <b className="text-[var(--color-text-main)]">创建时间越久越靠前</b>
-                  ），勾选某一天＝选中当天全部副本；可以先把它们
-                  <b className="text-[var(--color-text-main)]">导出成 .pptx</b>
-                  打开看看，再决定要不要清理。
+                  pptx）。先只读扫描，再在弹窗里
+                  <b className="text-[var(--color-text-main)]">按天查看和勾选</b>（创建时间越久越靠前），可以先
+                  <b className="text-[var(--color-text-main)]">导出成 .pptx</b> 打开看看，再决定要不要清理。
                 </div>
                 <div className="mt-0.5 text-xs leading-relaxed">
                   <span className="text-[var(--color-text-secondary)]">删了会怎样：</span>
@@ -1026,164 +1047,42 @@ export default function Cleanup() {
                   <b>近期还在编辑 / 使用的不建议删除</b>——建议先导出确认，再回来清理。
                 </div>
 
-                {/* 扫描中 */}
-                {pptPhase === "scanning" && (
-                  <div className="mt-3 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs text-[var(--color-text-secondary)]">
-                    <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
-                    正在扫描 PowerPoint 数据目录（只读，不删任何东西）……
-                  </div>
-                )}
-
-                {/* 扫描结果：按天分组（旧→新） */}
-                {pptScan && pptScan.files.length > 0 && pptPhase !== "scanning" && (
-                  <>
-                    <div className="mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]">
-                      <span>
-                        共 <b className="text-[var(--color-text-main)]">{pptDays.length}</b> 天 ·{" "}
+                {pptScan && (
+                  <div className="mt-3 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                    {pptScan.files.length > 0 ? (
+                      <>
+                        最近一次扫描：<b className="text-[var(--color-text-main)]">{pptDays.length}</b> 天 ·{" "}
                         <b className="text-[var(--color-text-main)]">{pptScan.totalCount}</b> 个副本 · 合计{" "}
                         <b className="text-[var(--color-text-main)]">{formatBytes(pptScan.totalSize)}</b>
-                      </span>
-                      <span className="break-all">位置：{pptScan.dir}</span>
-                    </div>
-                    {pptScan.powerpointRunning && (
-                      <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-warn-bg px-2.5 py-1.5 text-xs leading-relaxed text-warn-text">
-                        <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-                        检测到 PowerPoint 正在运行：正在编辑的副本可能被占用（清理时会自动跳过），建议先关闭
-                        PowerPoint 再导出或清理。
-                      </div>
+                      </>
+                    ) : (
+                      "没有发现 PowerPoint 自动保存残留，很干净。"
                     )}
-                    <div className="mt-2 max-h-72 space-y-1.5 overflow-y-auto pr-1">
-                      {pptDays.map((d) => {
-                        const on = pptChecked.has(d.date);
-                        const open = pptExpanded.has(d.date);
-                        return (
-                          <div key={d.date} className="rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5">
-                            <div className="flex items-start gap-2.5">
-                              <label className="flex min-w-0 flex-1 cursor-pointer items-start gap-2.5">
-                                <input
-                                  type="checkbox"
-                                  checked={on}
-                                  disabled={pptBusy}
-                                  onChange={() => togglePptDay(d.date)}
-                                  className="mt-0.5"
-                                />
-                                <span className="min-w-0 flex-1">
-                                  <span className="text-[13px] font-medium text-[var(--color-text-main)]">
-                                    {d.date}
-                                  </span>
-                                  <span className="ml-2 text-xs text-[var(--color-text-secondary)]">
-                                    {d.files.length} 个 · {formatBytes(d.size)}
-                                  </span>
-                                  {d.recent && (
-                                    <span className="ml-2 rounded-full bg-warn-bg-strong px-2 py-0.5 text-[10px] font-medium text-warn-text">
-                                      近 7 天有改动 · 不建议删，先导出确认
-                                    </span>
-                                  )}
-                                </span>
-                              </label>
-                              <button
-                                onClick={() =>
-                                  setPptExpanded((cur) => {
-                                    const s = new Set(cur);
-                                    if (s.has(d.date)) s.delete(d.date);
-                                    else s.add(d.date);
-                                    return s;
-                                  })
-                                }
-                                className="shrink-0 rounded-lg border border-[var(--color-line)] px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-surface)]"
-                              >
-                                {open ? "收起文件" : `查看 ${d.files.length} 个文件`}
-                              </button>
-                            </div>
-                            {open && (
-                              <ul className="mt-2 ml-6 max-h-40 space-y-1 overflow-y-auto border-t border-[var(--color-line)] pt-1.5">
-                                {d.files.map((f) => (
-                                  <li
-                                    key={f.name}
-                                    className="flex items-baseline justify-between gap-3 text-[11px] text-[var(--color-text-secondary)]"
-                                  >
-                                    <span className="break-all">{f.name}</span>
-                                    <span className="ml-auto shrink-0 font-medium">{formatBytes(f.size)}</span>
-                                    <span className="shrink-0">
-                                      {new Date(f.modified * 1000).toLocaleTimeString("zh-CN", {
-                                        hour: "2-digit",
-                                        minute: "2-digit",
-                                      })}
-                                    </span>
-                                  </li>
-                                ))}
-                              </ul>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-
-                    {/* 已选汇总 + 操作按钮 */}
-                    <div className="mt-3 flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-[var(--color-text-secondary)]">
-                        {pptSelectedNames.length > 0
-                          ? `已选 ${pptSelectedDays.length} 天 · ${pptSelectedNames.length} 个 · ${formatBytes(pptSelectedSize)}`
-                          : "勾选某一天即选中当天全部副本"}
-                      </span>
-                      <button
-                        onClick={() => void doPptExport()}
-                        disabled={pptSelectedNames.length === 0 || pptBusy}
-                        className="ml-auto rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
-                      >
-                        {pptPhase === "exporting"
-                          ? `导出中…（${formatBytes(pptSelectedSize)}，大文件请稍等）`
-                          : `导出所选为 .pptx（${pptSelectedNames.length} 个）`}
-                      </button>
-                      <button
-                        onClick={() => setPptPhase("confirm")}
-                        disabled={pptSelectedNames.length === 0 || pptBusy}
-                        className="rounded-xl bg-danger px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-danger-dark disabled:opacity-50"
-                      >
-                        清理所选（{pptSelectedNames.length} 个）
-                      </button>
-                    </div>
-                    {pptPhase === "cleaning" && (
-                      <div className="mt-2 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs text-[var(--color-text-secondary)]">
-                        <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
-                        正在清理所选副本……
-                      </div>
-                    )}
-                  </>
-                )}
-
-                {/* 扫描结果为空 */}
-                {pptScan && pptScan.files.length === 0 && pptPhase !== "scanning" && (
-                  <div className="mt-3 rounded-xl bg-[var(--color-bg)] px-3.5 py-5 text-center text-sm text-[var(--color-text-secondary)]">
-                    没有发现 PowerPoint 自动保存残留，很干净。
                   </div>
                 )}
-
                 {pptMsg && (
                   <div className="mt-3 rounded-xl bg-[var(--color-primary-soft)] px-3.5 py-2.5 text-xs leading-relaxed">
                     {pptMsg}
-                    {pptExport && pptExport.exportedCount > 0 && (
-                      <button
-                        onClick={() => void openInExplorer(pptExport.destDir, true)}
-                        className="ml-2 rounded-lg border border-[var(--color-line)] px-2 py-0.5 text-xs font-medium hover:bg-[var(--color-surface)]"
-                      >
-                        打开导出文件夹
-                      </button>
-                    )}
                   </div>
                 )}
-                {pptError && (
+                {pptError && !pptOpen && (
                   <div className="mt-3 rounded-xl bg-warn-bg-strong px-3.5 py-2.5 text-xs text-warn-text">
                     {pptError}
                   </div>
                 )}
 
                 <button
-                  onClick={() => void startPptScan()}
+                  onClick={() => (pptScan && pptScan.files.length > 0 ? openPptList() : void startPptScan())}
                   disabled={pptBusy}
                   className="mt-3 rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
                 >
-                  {pptScan ? "重新扫描" : "开始扫描（只读）"}
+                  {pptPhase === "scanning"
+                    ? "扫描中…"
+                    : pptScan && pptScan.files.length > 0
+                      ? "打开残留列表（按天查看 / 导出 / 清理）"
+                      : pptScan
+                        ? "重新扫描（只读）"
+                        : "开始扫描（只读）"}
                 </button>
               </div>
             </div>
@@ -1930,9 +1829,256 @@ export default function Cleanup() {
             )}
           </AnimatePresence>
 
+          {/* PowerPoint 自动保存残留 · 扫描中弹窗 */}
+          <AnimatePresence>
+            {pptOpen && pptPhase === "scanning" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 p-6"
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="w-full max-w-md rounded-2xl bg-[var(--color-surface)] p-7 text-center shadow-[var(--shadow-card-hover)]"
+                >
+                  <Loader2 size={26} className="mx-auto animate-spin text-[var(--color-primary)]" />
+                  <div className="mt-3 text-sm font-semibold">正在扫描 PowerPoint 数据目录</div>
+                  <div className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                    只读查看 %APPDATA%\Microsoft\PowerPoint 下的自动保存副本，不删任何东西……
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* PowerPoint 自动保存残留 · 按天列表弹窗（内容多 → 独立弹窗承载，旧→新） */}
+          <AnimatePresence>
+            {pptOpen && pptScan && (pptPhase === "ready" || pptPhase === "exporting" || pptPhase === "cleaning") && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 p-6"
+                onClick={closePptModal}
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="flex max-h-[86%] w-full max-w-2xl flex-col rounded-2xl bg-[var(--color-surface)] shadow-[var(--shadow-card-hover)]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* 头部：标题 + 总览 + 重新扫描/关闭 */}
+                  <div className="flex items-start gap-3 px-7 pt-6 pb-4">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--color-primary-soft)]">
+                      <Box size={22} className="text-[var(--color-primary-dark)]" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-lg font-semibold">PowerPoint 自动保存残留</div>
+                      <div className="mt-0.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                        共 <b className="text-[var(--color-text-main)]">{pptDays.length}</b> 天 ·{" "}
+                        <b className="text-[var(--color-text-main)]">{pptScan.totalCount}</b> 个副本 · 合计{" "}
+                        <b className="text-[var(--color-text-main)]">{formatBytes(pptScan.totalSize)}</b>
+                        <span className="ml-2 break-all">位置：{pptScan.dir}</span>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => void startPptScan()}
+                      disabled={pptBusy}
+                      title="重新扫描"
+                      className="shrink-0 rounded-lg p-1.5 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                    >
+                      <RotateCcw size={16} />
+                    </button>
+                    <button
+                      onClick={closePptModal}
+                      disabled={pptBusy}
+                      title="关闭"
+                      className="shrink-0 rounded-lg p-1.5 text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)] disabled:opacity-50"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  {pptScan.powerpointRunning && (
+                    <div className="mx-7 mb-3 flex items-start gap-1.5 rounded-lg bg-warn-bg px-3 py-2 text-xs leading-relaxed text-warn-text">
+                      <AlertTriangle size={13} className="mt-0.5 shrink-0" />
+                      检测到 PowerPoint 正在运行：正在编辑的副本可能被占用（清理时会自动跳过），建议先关闭
+                      PowerPoint 再导出或清理。
+                    </div>
+                  )}
+
+                  {/* 列表主体（独立滚动） */}
+                  {pptDays.length === 0 ? (
+                    <div className="px-7 pb-6 text-center text-sm text-[var(--color-text-secondary)]">
+                      没有发现 PowerPoint 自动保存残留，很干净。
+                    </div>
+                  ) : (
+                    <div className="min-h-0 flex-1 space-y-2 overflow-y-auto px-7 pb-2">
+                      {pptDays.map((d) => {
+                        const on = pptChecked.has(d.date);
+                        const open = pptExpanded.has(d.date);
+                        return (
+                          <div
+                            key={d.date}
+                            className={[
+                              "rounded-xl border transition-colors",
+                              on
+                                ? "border-[var(--color-primary)] bg-[var(--color-primary-soft)]"
+                                : "border-transparent bg-[var(--color-bg)]",
+                            ].join(" ")}
+                          >
+                            <div className="flex items-center gap-3 px-4 py-3">
+                              <input
+                                type="checkbox"
+                                checked={on}
+                                disabled={pptBusy}
+                                onChange={() => togglePptDay(d.date)}
+                                className="h-4 w-4 shrink-0 accent-[var(--color-primary)]"
+                              />
+                              <button
+                                onClick={() =>
+                                  setPptExpanded((cur) => {
+                                    const s = new Set(cur);
+                                    if (s.has(d.date)) s.delete(d.date);
+                                    else s.add(d.date);
+                                    return s;
+                                  })
+                                }
+                                className="flex min-w-0 flex-1 items-center gap-3 text-left"
+                              >
+                                <span className="w-[6.5rem] shrink-0 text-sm font-semibold tracking-wide text-[var(--color-text-main)]">
+                                  {d.date}
+                                </span>
+                                <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">
+                                  {d.files.length} 个 ·{" "}
+                                  <b className="text-[var(--color-text-main)]">{formatBytes(d.size)}</b>
+                                </span>
+                                {d.recent && (
+                                  <span className="shrink-0 rounded-full bg-warn-bg-strong px-2 py-0.5 text-[10px] font-medium text-warn-text">
+                                    近 7 天有改动 · 不建议删，先导出确认
+                                  </span>
+                                )}
+                                <ChevronDown
+                                  size={15}
+                                  className={[
+                                    "ml-auto shrink-0 text-[var(--color-text-secondary)] transition-transform",
+                                    open ? "rotate-180" : "",
+                                  ].join(" ")}
+                                />
+                              </button>
+                            </div>
+                            {open && (
+                              <div className="mx-4 mb-3 rounded-lg bg-[var(--color-surface)] px-3.5 py-2.5 shadow-[var(--shadow-card)]">
+                                <div className="grid grid-cols-[1fr_5rem_3rem] gap-x-3 border-b border-[var(--color-line)] pb-1.5 text-[11px] text-[var(--color-text-secondary)]">
+                                  <span>文件名</span>
+                                  <span className="text-right">大小</span>
+                                  <span className="text-right">时刻</span>
+                                </div>
+                                <ul className="max-h-52 space-y-1 overflow-y-auto pt-1.5">
+                                  {d.files.map((f) => (
+                                    <li
+                                      key={f.name}
+                                      className="grid grid-cols-[1fr_5rem_3rem] items-baseline gap-x-3 text-xs"
+                                    >
+                                      <span className="truncate font-mono text-[var(--color-text-main)]">{f.name}</span>
+                                      <span className="text-right text-[var(--color-text-secondary)]">
+                                        {formatBytes(f.size)}
+                                      </span>
+                                      <span className="text-right tabular-nums text-[var(--color-text-secondary)]">
+                                        {new Date(f.modified * 1000).toLocaleTimeString("zh-CN", {
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        })}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* 导出 / 清理反馈 */}
+                  {pptMsg && (
+                    <div className="mx-7 mt-2 rounded-xl bg-[var(--color-primary-soft)] px-4 py-2.5 text-xs leading-relaxed">
+                      {pptMsg}
+                      {pptExport && pptExport.exportedCount > 0 && (
+                        <button
+                          onClick={() => void openInExplorer(pptExport.destDir, true)}
+                          className="ml-2 rounded-lg border border-[var(--color-line)] px-2 py-0.5 text-xs font-medium hover:bg-[var(--color-surface)]"
+                        >
+                          打开导出文件夹
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {pptError && (
+                    <div className="mx-7 mt-2 rounded-xl bg-warn-bg-strong px-4 py-2.5 text-xs text-warn-text">
+                      {pptError}
+                    </div>
+                  )}
+                  {(pptPhase === "exporting" || pptPhase === "cleaning") && (
+                    <div className="mx-7 mt-2 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-4 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                      <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
+                      {pptPhase === "exporting"
+                        ? `正在导出 ${pptSelectedNames.length} 个副本（${formatBytes(pptSelectedSize)}），大文件请稍等……`
+                        : `正在清理 ${pptSelectedNames.length} 个副本……`}
+                    </div>
+                  )}
+
+                  {/* 底部操作条 */}
+                  <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-[var(--color-line)] px-7 py-4">
+                    <span className="text-xs text-[var(--color-text-secondary)]">
+                      {pptSelectedNames.length > 0 ? (
+                        <>
+                          已选 <b className="text-[var(--color-text-main)]">{pptSelectedDays.length}</b> 天 ·{" "}
+                          <b className="text-[var(--color-text-main)]">{pptSelectedNames.length}</b> 个 ·{" "}
+                          <b className="text-[var(--color-text-main)]">{formatBytes(pptSelectedSize)}</b>
+                        </>
+                      ) : (
+                        "勾选某一天即选中当天全部副本"
+                      )}
+                    </span>
+                    {pptSelectedNames.length > 0 && !pptBusy && (
+                      <button
+                        onClick={() => setPptChecked(new Set())}
+                        className="text-xs text-[var(--color-text-secondary)] underline-offset-2 hover:underline"
+                      >
+                        清空选择
+                      </button>
+                    )}
+                    <div className="ml-auto flex items-center gap-2">
+                      <button
+                        onClick={() => void doPptExport()}
+                        disabled={pptSelectedNames.length === 0 || pptBusy}
+                        className="rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                      >
+                        导出所选为 .pptx（{pptSelectedNames.length}）
+                      </button>
+                      <button
+                        onClick={() => setPptPhase("confirm")}
+                        disabled={pptSelectedNames.length === 0 || pptBusy}
+                        className="rounded-xl bg-danger px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-danger-dark disabled:opacity-50"
+                      >
+                        清理所选（{pptSelectedNames.length}）
+                      </button>
+                    </div>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
           {/* PowerPoint 自动保存残留 · 确认清理弹窗（永久删除 → 红色两级确认） */}
           <AnimatePresence>
-            {pptPhase === "confirm" && (
+            {pptOpen && pptPhase === "confirm" && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
@@ -2008,13 +2154,13 @@ export default function Cleanup() {
 
           {/* PowerPoint 自动保存残留 · 清理完成弹窗 */}
           <AnimatePresence>
-            {pptPhase === "done" && pptClean && (
+            {pptOpen && pptPhase === "done" && pptClean && (
               <motion.div
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 p-6"
-                onClick={() => setPptPhase("ready")}
+                onClick={closePptModal}
               >
                 <motion.div
                   initial={{ scale: 0.9, y: 14 }}
@@ -2041,7 +2187,7 @@ export default function Cleanup() {
                     </div>
                   )}
                   <button
-                    onClick={() => setPptPhase("ready")}
+                    onClick={closePptModal}
                     className="mt-6 w-full rounded-xl bg-[var(--color-primary)] py-3 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-primary-dark)]"
                   >
                     好的，收下了
