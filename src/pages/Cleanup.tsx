@@ -282,6 +282,7 @@ export default function Cleanup() {
   const [pptChecked, setPptChecked] = useState<Set<string>>(new Set());
   const [pptExpanded, setPptExpanded] = useState<Set<string>>(new Set());
   const [pptExport, setPptExport] = useState<PptTmpExportReport | null>(null);
+  const [pptExportOpen, setPptExportOpen] = useState(false);
   const [pptClean, setPptClean] = useState<PptTmpCleanReport | null>(null);
   const [pptMsg, setPptMsg] = useState("");
   const [pptError, setPptError] = useState("");
@@ -292,6 +293,7 @@ export default function Cleanup() {
     setPptError("");
     setPptMsg("");
     setPptExport(null);
+    setPptExportOpen(false);
     setPptClean(null);
     try {
       const r = await invoke<PptTmpScan>("scan_powerpoint_tmp");
@@ -317,6 +319,7 @@ export default function Cleanup() {
   function closePptModal() {
     if (pptPhase === "scanning" || pptPhase === "exporting" || pptPhase === "cleaning") return;
     setPptOpen(false);
+    setPptExportOpen(false);
     if (pptPhase === "confirm" || pptPhase === "done") setPptPhase(pptScan ? "ready" : "idle");
   }
 
@@ -354,6 +357,7 @@ export default function Cleanup() {
     setPptError("");
     setPptMsg("");
     setPptClean(null);
+    setPptExportOpen(false);
     let picked: string | string[] | null = null;
     try {
       picked = await openDialog({
@@ -374,10 +378,8 @@ export default function Cleanup() {
         destDir: dest,
       });
       setPptExport(r);
-      setPptMsg(
-        `已导出 ${r.exportedCount} 个副本（${formatBytes(r.exportedBytes)}）到：${r.destDir}` +
-          (r.errors.length > 0 ? `；${r.errors.length} 个失败：${r.errors.join("；")}` : ""),
-      );
+      setPptMsg("");
+      setPptExportOpen(true);
       setPptPhase("ready");
     } catch (e) {
       setPptError(String(e));
@@ -2218,18 +2220,10 @@ export default function Cleanup() {
                     </div>
                   )}
 
-                  {/* 导出 / 清理反馈 */}
+                  {/* 清理结果等内联反馈（导出完成已改为独立结果弹窗） */}
                   {pptMsg && (
                     <div className="mx-7 mt-1 mb-1 rounded-xl bg-[var(--color-primary-soft)] px-4 py-2.5 text-xs leading-relaxed">
                       {pptMsg}
-                      {pptExport && pptExport.exportedCount > 0 && (
-                        <button
-                          onClick={() => void openInExplorer(pptExport.destDir, true)}
-                          className="ml-2 rounded-lg border border-[var(--color-line)] px-2 py-0.5 text-xs font-medium hover:bg-[var(--color-surface)]"
-                        >
-                          打开导出文件夹
-                        </button>
-                      )}
                     </div>
                   )}
                   {pptError && (
@@ -2340,6 +2334,80 @@ export default function Cleanup() {
                       </button>
                     </div>
                   </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* PowerPoint 自动保存残留 · 导出完成结果弹窗（与清理完成弹窗同款范式；风格见 docs/ui-reference/ppt-tmp-modal-mock.html） */}
+          <AnimatePresence>
+            {pptExportOpen && pptExport && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 p-6"
+                onClick={() => setPptExportOpen(false)}
+              >
+                <motion.div
+                  initial={{ scale: 0.9, y: 14 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="w-full max-w-lg rounded-2xl bg-[var(--color-surface)] p-8 text-center shadow-[var(--shadow-card-hover)]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {pptExport.exportedCount > 0 ? (
+                    <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-[var(--color-primary-soft)]">
+                      <CheckCircle2 size={44} className="text-[var(--color-primary)]" />
+                    </div>
+                  ) : (
+                    <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-[var(--color-warn-bg-strong)]">
+                      <AlertTriangle size={40} className="text-[var(--color-warn-icon)]" />
+                    </div>
+                  )}
+                  <div className="mt-4 text-lg font-semibold">
+                    {pptExport.exportedCount > 0
+                      ? `已导出 ${pptExport.exportedCount} 个 PowerPoint 副本`
+                      : "没能导出所选副本"}
+                  </div>
+                  {pptExport.exportedCount > 0 && (
+                    <>
+                      <div className="mt-3 text-xs text-[var(--color-text-secondary)]">本次导出</div>
+                      <div className="text-4xl font-bold text-[var(--color-primary-dark)]">
+                        {formatBytes(pptExport.exportedBytes)}
+                      </div>
+                      <div className="mt-2 text-sm text-[var(--color-text-secondary)]">
+                        副本已改名为 .pptx —— 双击就能用 PowerPoint 打开核对
+                      </div>
+                      <div className="mt-4 rounded-xl bg-[var(--color-bg)] px-4 py-3 text-left">
+                        <div className="text-xs text-[var(--color-text-secondary)]">保存位置</div>
+                        <div className="mt-1 flex items-center gap-2">
+                          <FolderOpen size={16} className="shrink-0 text-[var(--color-primary)]" />
+                          <span className="min-w-0 flex-1 text-[13px] font-medium break-all text-[var(--color-text-main)]">
+                            {pptExport.destDir}
+                          </span>
+                          <button
+                            onClick={() => void openInExplorer(pptExport.destDir, true)}
+                            className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--color-line)] bg-[var(--color-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--color-text-main)] transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)]"
+                          >
+                            <FolderOpen size={12} />
+                            打开文件夹
+                          </button>
+                        </div>
+                      </div>
+                    </>
+                  )}
+                  {pptExport.errors.length > 0 && (
+                    <div className="mt-3 rounded-xl bg-[var(--color-warn-bg-strong)] px-4 py-3 text-left text-xs leading-relaxed text-[var(--color-warn-text)]">
+                      {pptExport.errors.join("；")}
+                    </div>
+                  )}
+                  <button
+                    onClick={() => setPptExportOpen(false)}
+                    className="mt-6 w-full rounded-xl bg-[var(--color-primary)] py-3 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-primary-dark)]"
+                  >
+                    {pptExport.exportedCount > 0 ? "好的，收下了" : "知道了"}
+                  </button>
                 </motion.div>
               </motion.div>
             )}

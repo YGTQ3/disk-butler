@@ -24,6 +24,17 @@
 - 宽弹窗范式：`max-w-2xl` + `flex max-h-[86%] flex-col rounded-2xl bg-surface`（与现有弹窗同圆角/阴影/遮罩/淡入缩放），三段式：**头部**（图标块 + 标题 + 一行总览 + 重扫/关闭图标按钮）→ **主体**（`min-h-0 flex-1 overflow-y-auto` 独立滚动，行内信息用列对齐/等宽字体/选中高亮）→ **底部固定操作条**（`border-t` + 左侧已选汇总 + 右侧操作按钮）。
 - 反馈/错误条（导出成功+打开文件夹、告警）放在主体与底部操作条之间；确认清理与完成仍走标准弹窗（红色确认 / 完成庆祝）。
 
+## 操作结果通知 ⇒ 结果弹窗（经用户要求 · 2026-12-28 · 缘由=PowerPoint 导出反馈只用了一行内联绿条，太小易忽略）
+- 凡产生实际结果的操作（**导出成功/失败、清理完成、保存/迁移完成**等）一律用**结果弹窗**告知，**不得只留一行内联提示条当通知**。
+- 结果弹窗范式（复用「完成庆祝弹窗」结构，`w-full max-w-lg rounded-2xl bg-surface p-8 text-center shadow-card-hover`）：
+  1. 大图标块（成功＝`bg-primary-soft` + `CheckCircle2` 44；0 成功/失败＝`bg-warn-bg-strong` + `AlertTriangle`）；
+  2. 标题一句话说清结果（如「已导出 10 个 PowerPoint 副本」）；
+  3. 主数字（`本次导出` + `text-4xl font-bold text-primary-dark` 大小；或 `本次释放`）；
+  4. 一句补充说明（如「副本已改名为 .pptx —— 双击就能用 PowerPoint 打开核对」）；
+  5. 详情卡片（`rounded-xl bg-bg px-4 py-3 text-left`：如「保存位置」+ 路径 `break-all` + `打开文件夹` 按钮）；
+  6. 部分失败用告警框（`bg-warn-bg-strong text-warn-text`）列出失败项；主按钮「好的，收下了」/「知道了」关闭。
+- 轻量 inline 消息或 toast 只用于非关键辅助提示（如「已重新扫描」）；涉及**产物位置/数据变更**的结果必须弹窗确认知情。范例：`ppt-tmp-modal-mock.html?state=exported`。
+
 ## 累计记账
 所有清理路径（普通/DISM/系统级/新增）后端都必须 `stats::record(&app, freed)`，前端清完 `loadStats()`，让释放量并入历史累计。
 

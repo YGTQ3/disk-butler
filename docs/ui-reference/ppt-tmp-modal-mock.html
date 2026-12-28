@@ -273,6 +273,30 @@
   .btn:disabled{background:var(--color-tag-bg); border-color:transparent; color:var(--color-text-secondary); opacity:.8; cursor:not-allowed; box-shadow:none}
   .btn b{font-variant-numeric:tabular-nums}
 
+  /* 结果弹窗（导出完成 / 清理完成同款：沿用既有「完成庆祝弹窗」范式） */
+  .res-overlay{position:fixed; inset:0; z-index:40; display:flex; align-items:center; justify-content:center; padding:24px; background:rgba(15,23,42,.3); animation:res-bg .2s ease-out}
+  :root[data-theme="dark"] .res-overlay{background:rgba(0,0,0,.55)}
+  .res-overlay[hidden]{display:none}
+  .res-modal{width:min(512px,100%); border-radius:24px; background:var(--color-surface); padding:32px 32px 28px; text-align:center; box-shadow:var(--shadow-card-hover); animation:res-in .28s cubic-bezier(.16,1,.3,1)}
+  @keyframes res-bg{from{opacity:0}to{opacity:1}}
+  @keyframes res-in{from{opacity:0;transform:scale(.9) translateY(14px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){.res-modal,.res-overlay{animation:none}}
+  .res-ico{width:80px;height:80px;border-radius:24px;background:var(--color-primary-soft);color:var(--color-primary);display:flex;align-items:center;justify-content:center;margin:0 auto}
+  .res-title{margin-top:16px;font-size:18px;font-weight:600}
+  .res-sub{margin-top:12px;font-size:12px;color:var(--color-text-secondary)}
+  .res-big{font-size:36px;font-weight:700;color:var(--color-primary-dark);line-height:1.3;font-variant-numeric:tabular-nums}
+  .res-note{margin-top:8px;font-size:14px;color:var(--color-text-secondary)}
+  .res-dest{margin-top:16px;border-radius:12px;background:var(--color-bg);padding:12px 16px;text-align:left}
+  .res-dest .lbl{font-size:12px;color:var(--color-text-secondary)}
+  .res-dest .row{display:flex;align-items:center;gap:8px;margin-top:5px}
+  .res-dest svg{flex:none;color:var(--color-primary)}
+  .res-dest .path{flex:1;min-width:0;word-break:break-all;font-size:13px;font-weight:500;color:var(--color-text-main)}
+  .res-dest button{flex:none;border:1px solid var(--color-line);background:var(--color-surface);color:var(--color-text-main);border-radius:8px;padding:5px 10px;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:4px;transition:.15s}
+  .res-dest button:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+  .res-err{margin-top:12px;border-radius:12px;background:var(--color-warn-bg-strong);color:var(--color-warn-text);padding:10px 14px;font-size:12px;line-height:1.6;text-align:left}
+  .res-btn{margin-top:24px;width:100%;height:46px;border:none;border-radius:12px;background:var(--color-primary);color:#fff;font-size:14px;font-weight:600;transition:.15s}
+  .res-btn:hover{background:var(--color-primary-dark)}
+
   /* 演示 toast */
   .toast{
     position:fixed; left:50%; bottom:28px; transform:translateX(-50%) translateY(8px);
@@ -379,6 +403,32 @@
     </div>
   </div>
   <div class="toast" id="toast"></div>
+</div>
+
+<!-- 导出完成 · 结果弹窗（与既有「清理完成弹窗」同款范式） -->
+<div class="res-overlay" id="export-overlay" hidden>
+  <div class="res-modal" role="dialog" aria-modal="true" aria-labelledby="res-title">
+    <div class="res-ico" id="res-ico">
+      <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+    </div>
+    <div class="res-title" id="res-title">已导出 10 个 PowerPoint 副本</div>
+    <div class="res-sub">本次导出</div>
+    <div class="res-big" id="res-big">529 MB</div>
+    <div class="res-note">副本已改名为 .pptx —— 双击就能用 PowerPoint 打开核对</div>
+    <div class="res-dest">
+      <div class="lbl">保存位置</div>
+      <div class="row">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span class="path" id="res-path">C:\Users\l3268\Desktop\PPT自动保存恢复导出</span>
+        <button type="button" id="res-open">
+          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          打开文件夹
+        </button>
+      </div>
+    </div>
+    <div class="res-err" id="res-err" hidden></div>
+    <button class="res-btn" type="button" id="res-ok">好的，收下了</button>
+  </div>
 </div>
 
 <script>
@@ -536,8 +586,27 @@ document.getElementById('btn-refresh').addEventListener('click', function () {
   setTimeout(() => toast('设计稿演示：重新扫描完成（只读）'), 500);
 });
 document.getElementById('btn-close').addEventListener('click', () => toast('设计稿演示：关闭弹窗，回到「高级 · PowerPoint 自动保存残留」卡片'));
-document.getElementById('btn-export').addEventListener('click', () => toast('设计稿演示：下一步弹出文件夹选择框 → 导出为 .pptx（不覆盖同名文件）'));
+document.getElementById('btn-export').addEventListener('click', () => showExportResult());
 document.getElementById('btn-clean').addEventListener('click', () => toast('设计稿演示：下一步弹出红色确认弹窗（先导出看看 / 我已确认，永久删除）'));
+
+/* 导出完成结果弹窗（数量/大小/保存位置随当前勾选动态生成） */
+const exportOverlay = document.getElementById('export-overlay');
+function showExportResult() {
+  const sel = DAYS.filter(d => state.selected.has(d.date));
+  const cnt = sel.reduce((s, d) => s + d.count, 0);
+  const mb = sel.reduce((s, d) => s + d.total, 0);
+  if (cnt === 0) return;
+  document.getElementById('res-title').textContent = `已导出 ${cnt} 个 PowerPoint 副本`;
+  document.getElementById('res-big').textContent = fmtMB(mb);
+  const dest = 'C:\\Users\\l3268\\Desktop\\PPT自动保存恢复导出';
+  document.getElementById('res-path').textContent = dest;
+  exportOverlay.hidden = false;
+}
+function hideExportResult() { exportOverlay.hidden = true; }
+exportOverlay.addEventListener('click', e => { if (e.target === exportOverlay) hideExportResult(); });
+document.getElementById('res-ok').addEventListener('click', hideExportResult);
+document.getElementById('res-open').addEventListener('click', () => toast('设计稿演示：在资源管理器中打开导出文件夹（并选中/显示导出的副本）'));
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !exportOverlay.hidden) hideExportResult(); });
 
 /* 预览工具条：浅色 / 深色 */
 const btnLight = document.getElementById('btn-light'), btnDark = document.getElementById('btn-dark');
@@ -566,6 +635,11 @@ if (params.get('state') === 'recent') {
   document.getElementById('chk-recent').checked = true;
 }
 renderAll();
+if (params.get('state') === 'exported' && DAYS.length) {
+  state.selected.add(DAYS[0].date);
+  renderAll();
+  showExportResult();
+}
 if (params.get('state') === 'recent' && DAYS.length) {
   const last = DAYS[DAYS.length - 1].date;
   state.expanded.add(last);
