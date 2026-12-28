@@ -48,8 +48,6 @@ export interface DriveInfo {
 export interface PathDetail {
   path: string;
   size: number;
-  /** true = 单个文件（清理时删文件本身）；缺省/false = 目录（只清内容、保留目录） */
-  isFile?: boolean;
 }
 
 export interface CleanupItem {

@@ -12,6 +12,7 @@ mod large_files;
 mod memory;
 pub mod mft_scan;
 mod models;
+mod ppt_tmp;
 pub mod scan;
 mod space_cache;
 mod startup;
@@ -201,6 +202,42 @@ async fn run_cleanup(app: tauri::AppHandle, ids: Vec<String>) -> Result<CleanupR
     })
     .await
     .map_err(|e| format!("清理任务失败：{}", e))
+}
+
+/// 高级 · PowerPoint 自动保存残留：只读扫描（按天分组展示交给前端）。
+#[tauri::command]
+async fn scan_powerpoint_tmp() -> Result<ppt_tmp::PptTmpScan, String> {
+    tauri::async_runtime::spawn_blocking(ppt_tmp::scan)
+        .await
+        .map_err(|e| format!("扫描失败：{}", e))
+}
+
+/// 高级 · PowerPoint 自动保存残留：导出所选副本到用户指定目录（改名为 .pptx，不覆盖同名文件）。
+#[tauri::command]
+async fn export_powerpoint_tmp(
+    names: Vec<String>,
+    dest_dir: String,
+) -> Result<ppt_tmp::PptTmpExportReport, String> {
+    tauri::async_runtime::spawn_blocking(move || ppt_tmp::export(&names, &dest_dir))
+        .await
+        .map_err(|e| format!("导出任务失败：{}", e))?
+}
+
+/// 高级 · PowerPoint 自动保存残留：永久删除所选副本（后端当场重扫白名单，不接受路径）。
+#[tauri::command]
+async fn clean_powerpoint_tmp(
+    app: tauri::AppHandle,
+    names: Vec<String>,
+) -> Result<ppt_tmp::PptTmpCleanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = ppt_tmp::clean(&names)?;
+        if r.freed > 0 {
+            stats::record(&app, r.freed);
+        }
+        Ok(r)
+    })
+    .await
+    .map_err(|e| format!("清理任务失败：{}", e))?
 }
 
 /// 累计清理统计（本地持久化，仅用于成就感展示）。
@@ -499,7 +536,9 @@ async fn clean_orphan_dirs(paths: Vec<String>) -> Result<bloatware::ResidueRepor
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_opener::init());
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init());
 
     // 「软件体检」为未定稿大类功能：其命令仅在编译期开关 feature_bloatware 开启时注册，
     // 默认（公开包）不注册，与前端 __FEATURE_BLOATWARE__ 门控由同一环境变量驱动。
@@ -519,6 +558,9 @@ pub fn run() {
         load_scan_cache,
         list_cleanup_items,
         run_cleanup,
+        scan_powerpoint_tmp,
+        export_powerpoint_tmp,
+        clean_powerpoint_tmp,
         check_update_pending,
         run_deep_analyze,
         cancel_deep_analyze,
@@ -564,6 +606,9 @@ pub fn run() {
         load_scan_cache,
         list_cleanup_items,
         run_cleanup,
+        scan_powerpoint_tmp,
+        export_powerpoint_tmp,
+        clean_powerpoint_tmp,
         check_update_pending,
         run_deep_analyze,
         cancel_deep_analyze,

@@ -365,7 +365,7 @@ const RULES: &[Rule] = &[
         needle: "appdata/roaming/microsoft/powerpoint",
         category: Category::Cache,
         friendly_name: "PowerPoint 自动保存残留",
-        description: "PowerPoint 自动保存/崩溃恢复留下的临时副本（.tmp）。超过 30 天未修改的残留可由一键清理清理；清理前请先关闭 PowerPoint，确认没有要恢复的未保存内容。",
+        description: "PowerPoint 自动保存/崩溃恢复留下的临时副本（.tmp，本质是完整 pptx）。可在「一键清理 · 高级 · PowerPoint 自动保存残留」按天查看、导出或清理；清理前请先关闭 PowerPoint，确认没有要恢复的未保存内容。",
         safety: Safety::Caution,
     },
     Rule {

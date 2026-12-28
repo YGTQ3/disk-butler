@@ -5,15 +5,12 @@
 use jwalk::WalkDir;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PathDetail {
     pub path: String,
     pub size: u64,
-    /// true = 该路径是单个文件（清理时删文件本身），false = 目录（清理时只删目录内容、保留目录）
-    pub is_file: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -274,47 +271,8 @@ fn collect_electron_caches(root: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// PowerPoint 自动保存临时副本（`%APPDATA%\Microsoft\PowerPoint\*.tmp`）的最低年龄门槛：
-/// 只列入超过 30 天没修改过的旧副本，正在编辑/刚崩溃待恢复的近期文件一律不碰。
-const POWERPOINT_TMP_MIN_AGE_DAYS: u64 = 30;
-
-/// 判断一个文件名/修改时间是否属于「可清理的 PowerPoint 旧临时副本」。
-/// 只看扩展名 `.tmp` 和年龄门槛；取不到修改时间、或修改时间晚于当前时间 → 不列入（宁漏报不误报）。
-fn powerpoint_tmp_is_stale(name: &str, modified: Option<SystemTime>, now: SystemTime) -> bool {
-    let is_tmp = Path::new(name)
-        .extension()
-        .map(|e| e.eq_ignore_ascii_case("tmp"))
-        .unwrap_or(false);
-    if !is_tmp {
-        return false;
-    }
-    let Some(mtime) = modified else { return false };
-    match now.duration_since(mtime) {
-        Ok(age) => age >= Duration::from_secs(POWERPOINT_TMP_MIN_AGE_DAYS * 24 * 3600),
-        Err(_) => false,
-    }
-}
-
-/// 枚举 PowerPoint 数据目录顶层超过门槛的 `.tmp` 文件（不递归，子目录和符号链接跳过）。
-fn stale_powerpoint_tmps(dir: &Path, now: SystemTime) -> Vec<PathBuf> {
-    let Ok(read) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out: Vec<PathBuf> = read
-        .flatten()
-        .filter(|e| {
-            let Ok(ft) = e.file_type() else { return false };
-            if !ft.is_file() {
-                return false;
-            }
-            let modified = e.metadata().ok().and_then(|m| m.modified().ok());
-            powerpoint_tmp_is_stale(&e.file_name().to_string_lossy(), modified, now)
-        })
-        .map(|e| e.path())
-        .collect();
-    out.sort();
-    out
-}
+/// PowerPoint 自动保存残留（`%APPDATA%\Microsoft\PowerPoint\*.tmp`）已升级为「高级功能」，
+/// 后端实现见 `ppt_tmp.rs`（按天分组扫描 / 导出 .pptx / 二次确认清理），不再走一键清理白名单。
 
 /// 组装候选清理项。路径全部由环境变量动态解析。
 fn candidates() -> Vec<Candidate> {
@@ -1174,24 +1132,6 @@ fn candidates() -> Vec<Candidate> {
         });
     }
 
-    // PowerPoint 自动保存临时副本：异常退出/自动保存遗留的 *.tmp。
-    // 本机实证（2026-12-28）：%APPDATA%\Microsoft\PowerPoint 下 66 个 pptXXXX.tmp 共 3.78G，全部一年未动。
-    // 只列入超过 30 天未修改的旧副本，保护正在编辑/刚崩溃待恢复的文件；safety=caution → 默认不勾选。
-    // paths 里是文件而非目录，run() 对文件路径直接 remove_file（不碰目录下其它文件）。
-    if let Some(r) = &roaming {
-        let stale = stale_powerpoint_tmps(&r.join("Microsoft").join("PowerPoint"), SystemTime::now());
-        if !stale.is_empty() {
-            out.push(Candidate {
-                id: "powerpoint-tmp",
-                name: "PowerPoint 自动保存残留",
-                description: "PowerPoint 自动保存产生、留在它数据目录里的临时副本（.tmp），只列出超过 30 天没动过的旧副本。",
-                impact: "⚠ 删了不影响已经保存的演示文稿；但如果你曾遇到崩溃、还想从这些副本里找回没另存的内容，删了就找不回来了。清理前请先关闭 PowerPoint，并确认没有要恢复的文件。",
-                safety: "caution",
-                paths: stale,
-            });
-        }
-    }
-
     out
 }
 
@@ -1211,7 +1151,7 @@ fn kind_of(id: &str) -> &'static str {
         "temp" | "updaters" | "crash-reports" | "androidstudio-logs" | "synology-logs"
         | "wps-old-versions" | "islide-logs" | "originlab-temp" | "teamviewer-logs"
         | "game-logs" | "onedrive-logs" | "sogoupdf-logs" | "wondershare-logs"
-        | "officeplus-temp" | "squirrel-temp" | "docker-logs" | "powerpoint-tmp" => "junk",
+        | "officeplus-temp" | "squirrel-temp" | "docker-logs" => "junk",
         "idm-dwnldata" | "neatdm-cache" | "recycle-bin" => "data",
         _ => "cache",
     }
@@ -1257,7 +1197,6 @@ pub fn list_items() -> CleanupScan {
                     Some(PathDetail {
                         path: p.to_string_lossy().to_string(),
                         size: s,
-                        is_file: p.is_file(),
                     })
                 })
                 .collect();
@@ -1295,7 +1234,6 @@ pub fn list_items() -> CleanupScan {
             paths: vec![PathDetail {
                 path: "系统回收站（所有盘符）".to_string(),
                 size: rb,
-                is_file: false,
             }],
             size: rb,
             safety: "caution".to_string(),
@@ -2099,15 +2037,6 @@ pub fn run(ids: Vec<String>) -> CleanupReport {
             if !p.exists() {
                 continue;
             }
-            if p.is_file() {
-                // 文件级清理项（如 PowerPoint 旧 .tmp）：只删这个文件本身，被占用则跳过
-                let before = dir_size(p);
-                if std::fs::remove_file(p).is_err() {
-                    skipped += 1;
-                }
-                freed += before.saturating_sub(dir_size(p));
-                continue;
-            }
             let before = dir_size(p);
             skipped += delete_contents(p);
             let after = dir_size(p);
@@ -2464,64 +2393,6 @@ mod tests {
         assert!(!compute_default("data", "safe", false, true));
         // 谨慎项永不默认勾
         assert!(!compute_default("junk", "caution", false, true));
-    }
-
-    #[test]
-    fn powerpoint_tmp_age_gate() {
-        let now = SystemTime::now();
-        let days_ago = |n: u64| now - Duration::from_secs(n * 24 * 3600);
-        // 超过 30 天的 .tmp → 列入
-        assert!(powerpoint_tmp_is_stale("ppt339F.tmp", Some(days_ago(31)), now));
-        assert!(powerpoint_tmp_is_stale("ppt339F.TMP", Some(days_ago(365)), now));
-        // 30 天内（正在编辑/刚崩溃待恢复）→ 不列入
-        assert!(!powerpoint_tmp_is_stale("ppt339F.tmp", Some(days_ago(29)), now));
-        // 非 .tmp（演示文稿本体、备份、其它扩展名）永不被这条规则碰
-        assert!(!powerpoint_tmp_is_stale("presentation.pptx", Some(days_ago(400)), now));
-        assert!(!powerpoint_tmp_is_stale("ppt339F.tmp.bak", Some(days_ago(400)), now));
-        assert!(!powerpoint_tmp_is_stale("ppt339F", Some(days_ago(400)), now));
-        // 取不到修改时间 / 修改时间在未来 → 保守不列入
-        assert!(!powerpoint_tmp_is_stale("ppt339F.tmp", None, now));
-        assert!(!powerpoint_tmp_is_stale(
-            "ppt339F.tmp",
-            Some(now + Duration::from_secs(3600)),
-            now
-        ));
-        // 分型：垃圾残留 + caution（默认不勾选由 compute_default 的 caution 分支保证）
-        assert_eq!(kind_of("powerpoint-tmp"), "junk");
-        assert!(!compute_default("junk", "caution", false, true));
-    }
-
-    #[test]
-    fn dir_size_of_single_file_path() {
-        // 文件级清理项（PowerPoint .tmp）依赖 dir_size 对单文件路径也返回文件大小
-        let dir = std::env::temp_dir().join(format!("db-filesize-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("ppt1234.tmp");
-        std::fs::write(&f, b"12345678").unwrap();
-        assert_eq!(dir_size(&f), 8);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn powerpoint_tmp_only_targets_tmp_files() {
-        // 本机没装 PowerPoint 时该项缺席属正常；一旦出现，守卫其只指向
-        // %APPDATA%\Microsoft\PowerPoint 下的 .tmp 文件，绝不扩大到目录下其它内容
-        let c = candidates();
-        if let Some(item) = c.iter().find(|x| x.id == "powerpoint-tmp") {
-            assert!(!item.paths.is_empty());
-            assert_eq!(item.safety, "caution");
-            for p in &item.paths {
-                let s = p.to_string_lossy().to_lowercase().replace('\\', "/");
-                assert!(
-                    s.contains("/appdata/roaming/microsoft/powerpoint/"),
-                    "越界路径: {}",
-                    s
-                );
-                assert!(s.ends_with(".tmp"), "只允许 .tmp 文件: {}", s);
-                assert!(p.is_file(), "只允许文件条目: {}", s);
-            }
-        }
     }
 
     #[test]
