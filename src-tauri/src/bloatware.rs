@@ -665,6 +665,8 @@ pub fn op_started() -> bool {
 }
 
 fn run_elevated_ps(script: &str) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let marker = op_marker();
     let _ = std::fs::remove_file(&marker);
     // 首行创建标记文件——它只会在 UAC 授权通过、脚本真正开始执行后产生
@@ -683,6 +685,7 @@ fn run_elevated_ps(script: &str) -> Result<(), String> {
     );
     let r = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &outer])
+        .creation_flags(CREATE_NO_WINDOW)
         .status();
     let _ = std::fs::remove_file(&marker);
     r.map(|_| ()).map_err(|e| format!("提权失败：{}", e))

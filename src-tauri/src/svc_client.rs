@@ -27,6 +27,8 @@ pub fn service_installed() -> bool {
 /// 重装扫描服务：提权运行安装目录下的 disk-butler-svc.exe install（弹一次 UAC）。
 /// 服务注册需管理员；成败以「重装后服务是否已注册」为准（UAC 被取消 → 仍未注册 → 报错）。
 pub fn repair_service() -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let exe = std::env::current_exe()
         .map_err(|e| format!("定位程序路径失败：{}", e))?
         .parent()
@@ -44,6 +46,7 @@ pub fn repair_service() -> Result<(), String> {
     );
     let _ = std::process::Command::new("powershell")
         .args(["-NoProfile", "-Command", &ps])
+        .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|e| format!("启动提权进程失败：{}", e))?;
     // 以最终事实为准：服务是否已注册
