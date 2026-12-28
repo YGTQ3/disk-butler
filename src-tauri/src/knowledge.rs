@@ -359,6 +359,15 @@ const RULES: &[Rule] = &[
         description: "VS Code 的设置与缓存，其中 Cache 类子目录可由一键清理安全清理，设置不受影响。",
         safety: Safety::Caution,
     },
+    // PowerPoint 自动保存临时副本（2026-12-28 本机实证：%APPDATA%\Microsoft\PowerPoint 下
+    // 66 个 pptXXXX.tmp 共 3.78G）。必须放在泛化规则 appdata/roaming 之前。
+    Rule {
+        needle: "appdata/roaming/microsoft/powerpoint",
+        category: Category::Cache,
+        friendly_name: "PowerPoint 自动保存残留",
+        description: "PowerPoint 自动保存/崩溃恢复留下的临时副本（.tmp）。超过 30 天未修改的残留可由一键清理清理；清理前请先关闭 PowerPoint，确认没有要恢复的未保存内容。",
+        safety: Safety::Caution,
+    },
     Rule {
         needle: "adobe/common/media cache",
         category: Category::Cache,
@@ -1551,6 +1560,18 @@ mod tests {
         let hit = classify(r"C:\Users\x\AppData\Roaming\iSlide\iSlide Tools\Logs");
         assert_eq!(hit.category, Category::Cache);
         assert_eq!(hit.safety, Safety::Safe);
+    }
+
+    // 2026-12-28 本机实证新增：PowerPoint 自动保存残留（压过泛化 appdata/roaming）
+    #[test]
+    fn classify_powerpoint_tmp_is_caution_cache() {
+        let hit = classify(r"C:\Users\x\AppData\Roaming\Microsoft\PowerPoint\ppt339F.tmp");
+        assert_eq!(hit.category, Category::Cache);
+        assert_eq!(hit.friendly_name, "PowerPoint 自动保存残留");
+        assert_eq!(hit.safety, Safety::Caution);
+        // 目录本身同样命中本规则，而不是落进"应用配置数据"泛化条目
+        let dir = classify(r"C:\Users\x\AppData\Roaming\Microsoft\PowerPoint");
+        assert_eq!(dir.friendly_name, "PowerPoint 自动保存残留");
     }
 
     // 20260811/20260812 样本新增规则测试

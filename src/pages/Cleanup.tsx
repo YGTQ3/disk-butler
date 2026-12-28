@@ -1576,6 +1576,7 @@ function ItemCard({
   onToggle: (id: string) => void;
 }) {
   const caution = item.safety === "caution";
+  const hasFileTargets = item.paths.some((p) => p.isFile);
   const [expanded, setExpanded] = useState(false);
   return (
     <div
@@ -1632,7 +1633,7 @@ function ItemCard({
           size={13}
           className={["transition-transform", expanded ? "rotate-180" : ""].join(" ")}
         />
-        {expanded ? "收起详情" : `查看详情（将清理 ${item.paths.length} 个位置）`}
+        {expanded ? "收起详情" : `查看详情（将清理 ${item.paths.length} 个${hasFileTargets ? "文件" : "位置"}）`}
       </button>
       <AnimatePresence>
         {expanded && (
@@ -1645,7 +1646,9 @@ function ItemCard({
           >
             <div className="mt-2 select-text rounded-xl bg-[var(--color-bg)] p-3">
               <div className="mb-1.5 text-[11px] text-[var(--color-text-secondary)]">
-                只删除以下位置里的内容（目录本身保留），不会碰其它任何文件：
+                {hasFileTargets
+                  ? "只删除以下列出的文件本身，其它任何文件都不会碰："
+                  : "只删除以下位置里的内容（目录本身保留），不会碰其它任何文件："}
               </div>
               <div className="max-h-44 space-y-1 overflow-y-auto">
                 {item.paths.map((p) => (
@@ -1661,12 +1664,14 @@ function ItemCard({
                           ? void invoke("open_recycle_bin").catch((e) =>
                               alert(`没能打开回收站：${String(e)}`),
                             )
-                          : void openInExplorer(p.path, true)
+                          : void openInExplorer(p.path, !p.isFile)
                       }
                       title={
                         item.id === "recycle-bin"
                           ? "打开回收站，亲眼看看里面是什么"
-                          : "在文件夹中打开，亲眼看看里面是什么"
+                          : p.isFile
+                            ? "在文件夹中显示这个文件"
+                            : "在文件夹中打开，亲眼看看里面是什么"
                       }
                       className="shrink-0 self-center rounded-md p-1 text-[var(--color-text-secondary)] opacity-60 transition-all hover:bg-[var(--color-surface)] hover:text-[var(--color-primary-dark)] hover:opacity-100"
                     >
