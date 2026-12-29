@@ -3745,12 +3745,6 @@ export default function Cleanup() {
                       );
                     })()}
 
-                    {condaPhase === "cleaning" && (
-                      <div className="mb-1 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs text-[var(--color-text-secondary)]">
-                        <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
-                        正在运行 conda clean --all……已用时 {condaCleanElapsed} 秒（官方命令执行中，请稍候，完成后会弹窗告知）
-                      </div>
-                    )}
                   </div>
 
                   {condaError && (
@@ -3777,6 +3771,33 @@ export default function Cleanup() {
                       <FolderOpen size={13} />
                       打开 conda 目录
                     </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 高级 · conda 环境总览 · 清理中弹窗（居中弹窗，避免状态被长内容滚出视野） */}
+          <AnimatePresence>
+            {condaOpen && condaPhase === "cleaning" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-40 flex items-center justify-center bg-black/30 p-6"
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="w-full max-w-md rounded-2xl bg-[var(--color-surface)] p-7 text-center shadow-[var(--shadow-card-hover)]"
+                >
+                  <Loader2 size={26} className="mx-auto animate-spin text-[var(--color-primary)]" />
+                  <div className="mt-3 text-sm font-semibold">正在清理 conda 包缓存</div>
+                  <div className="mt-1 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                    正在运行 conda clean --all（官方命令，后台执行、不弹黑窗）；完成后会弹窗告知实际释放量……
+                    <br />
+                    已用时 {condaCleanElapsed} 秒
                   </div>
                 </motion.div>
               </motion.div>
@@ -3943,6 +3964,33 @@ export default function Cleanup() {
                     只读统计每个目录的大小和最近写入时间；AppData 较大时可能要几十秒，请稍候……
                     <br />
                     已用时 {resScanElapsed} 秒
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 高级 · 软件残留与数据盘点 · 清理中弹窗（居中弹窗，避免状态被长列表滚出视野） */}
+          <AnimatePresence>
+            {resOpen && resPhase === "cleaning" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-40 flex items-center justify-center bg-black/30 p-6"
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="w-full max-w-md rounded-2xl bg-[var(--color-surface)] p-7 text-center shadow-[var(--shadow-card-hover)]"
+                >
+                  <Loader2 size={26} className="mx-auto animate-spin text-[var(--color-primary)]" />
+                  <div className="mt-3 text-sm font-semibold">正在清理所选的项目</div>
+                  <div className="mt-1 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                    永久删除、不进回收站；被占用的会跳过。请稍候，完成后会弹窗告知……
+                    <br />
+                    已用时 {resCleanElapsed} 秒
                   </div>
                 </motion.div>
               </motion.div>
@@ -4408,15 +4456,7 @@ export default function Cleanup() {
                         )}
                       </>
                     )}
-
-                    {resPhase === "cleaning" && (
-                      <div className="mb-1 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs text-[var(--color-text-secondary)]">
-                        <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
-                        正在清理所选的项目（永久删除，被占用会跳过）……已用时 {resCleanElapsed} 秒
-                      </div>
-                    )}
                   </div>
-
                   {resError && resPhase !== "cleaning" && (
                     <div className="mx-7 mt-1 mb-2 rounded-xl bg-[var(--color-warn-bg-strong)] px-4 py-2.5 text-xs leading-relaxed text-[var(--color-warn-text)]">
                       {resError}
