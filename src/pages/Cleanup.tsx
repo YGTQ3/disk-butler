@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -19,6 +19,11 @@ import {
   FolderOpen,
   Box,
   X,
+  Terminal,
+  Layers,
+  Home,
+  Copy,
+  Lock,
 } from "lucide-react";
 import {
   CleanupItem,
@@ -37,6 +42,123 @@ import {
 type Phase = "loading" | "ready" | "confirm" | "cleaning" | "done";
 type DeepPhase = "idle" | "intro" | "analyzing" | "analyzed" | "confirm" | "running" | "done";
 type PptPhase = "idle" | "scanning" | "ready" | "confirm" | "exporting" | "cleaning" | "done";
+type CondaModalPhase = "idle" | "ready" | "confirm" | "cleaning" | "done";
+type ResiduePhase = "idle" | "scanning" | "ready" | "confirm" | "cleaning" | "done";
+
+/** 高级 · conda 环境总览（字段与后端契约对齐） */
+interface CondaEnvInfo {
+  name: string;
+  isBase: boolean;
+  path: string;
+  sizeBytes: number;
+  fileCount: number;
+  pythonVersion: string;
+  packageCount: number;
+  lastChanged: number;
+}
+interface CondaPkgs {
+  path: string;
+  sizeBytes: number;
+  packageDirCount: number;
+  reclaimableBytes: number;
+  tarballCount: number;
+  tarballBytes: number;
+  packageCount: number;
+  packageBytes: number;
+  indexCacheCount: number;
+  tempfileCount: number;
+  logfileCount: number;
+  dryRunOk: boolean;
+  dryRunError: string;
+}
+interface CondaEnvScan {
+  available: boolean;
+  condaPath: string;
+  condaVersion: string;
+  baseDir: string;
+  envs: CondaEnvInfo[];
+  envsTotalBytes: number;
+  pkgs: CondaPkgs | null;
+}
+interface CondaCleanReport {
+  freed: number;
+  pkgsBefore: number;
+  pkgsAfter: number;
+  condaPath: string;
+}
+
+/** 高级 · 软件残留与数据盘点（字段与后端契约对齐） */
+interface ToolResidueItem {
+  id: string;
+  group: "cache" | "data";
+  name: string;
+  tool: string;
+  path: string;
+  displayPath: string;
+  sizeBytes: number;
+  lastWrite: number;
+  risk: "" | "skills" | "profile" | "history";
+  description: string;
+  impact: string;
+  warn: string;
+}
+interface ToolResidueScan {
+  items: ToolResidueItem[];
+  totalCount: number;
+  totalSize: number;
+  cacheCount: number;
+  cacheSize: number;
+  dataCount: number;
+  dataSize: number;
+}
+interface AppDataDirInfo {
+  root: "Local" | "Roaming";
+  name: string;
+  relPath: string;
+  /** 绝对路径（后端返回，用于打开位置） */
+  path: string;
+  sizeBytes: number;
+  lastWrite: number;
+  softwareKey: string;
+  software: string;
+  category: "in_use" | "residue" | "locked";
+  lockedReason: "" | "chat" | "system";
+  installRecord: "found" | "not_found";
+}
+interface AppDataInventory {
+  dirs: AppDataDirInfo[];
+  totalCount: number;
+  totalSize: number;
+}
+interface ResidueCleanReport {
+  removed: number;
+  freed: number;
+  skipped: number;
+  errors: string[];
+}
+interface AppDataGroup {
+  key: string;
+  software: string;
+  dirs: AppDataDirInfo[];
+  sizeBytes: number;
+  category: "in_use" | "residue" | "locked";
+  lockedReason: "" | "chat" | "system";
+}
+interface ResiduePickMeta {
+  id: string;
+  label: string;
+  sizeBytes: number;
+  kind: "cache" | "data" | "appdata";
+  risk: "" | "skills" | "profile" | "history" | "inuse";
+}
+
+/** 清理 id 规则：工具项 = tool:${id}；AppData 目录 = appdata:${root}:${name} */
+function toolItemKey(it: { id: string }): string {
+  return `tool:${it.id}`;
+}
+function appDirKey(d: { root: string; name: string }): string {
+  return `appdata:${d.root}:${d.name}`;
+}
 
 /** 高级 · PowerPoint 自动保存残留 */
 interface PptTmpFile {
@@ -78,6 +200,35 @@ function localDateKeyOf(sec: number): string {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+/** Unix 秒 → 本地日期 YYYY-MM-DD（0/无效值显示 —） */
+function fmtDate(sec: number): string {
+  return sec > 0 ? localDateKeyOf(sec) : "—";
+}
+
+/** Unix 秒 → 本地完整时间 YYYY-MM-DD HH:MM */
+function fmtDateTime(sec: number): string {
+  if (!sec || sec <= 0) return "—";
+  const d = new Date(sec * 1000);
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${localDateKeyOf(sec)} ${hh}:${mm}`;
+}
+
+/** 相对时间（本地日历天）：今天 / 昨天 / N 天前 / 约 N 个月前 / 约 N 年前 */
+function relTime(sec: number): string {
+  if (!sec || sec <= 0) return "";
+  const now = new Date();
+  const d = new Date(sec * 1000);
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startThat = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startToday - startThat) / 86400000);
+  if (days <= 0) return "今天";
+  if (days === 1) return "昨天";
+  if (days < 30) return `${days} 天前`;
+  if (days < 365) return `约 ${Math.max(1, Math.round(days / 30))} 个月前`;
+  return `约 ${Math.max(1, Math.floor(days / 365))} 年前`;
 }
 
 /** 按本地日期分组：创建时间越久越靠前（旧→新） */
@@ -127,6 +278,12 @@ function pptExportFolderName(days: PptDayGroup[]): string {
   const ymTo = to.slice(0, 7).replace("-", "");
   if (ymFrom === ymTo) return `PPT自动保存恢复_${ymFrom}`;
   return `PPT自动保存恢复_${from.replace(/-/g, "")}-${to.replace(/-/g, "")}`;
+}
+
+/** conda 删除环境的官方命令（名称含空格时加引号；只复制，不自动执行） */
+function condaRemoveCmd(envName: string): string {
+  const arg = /\s/.test(envName) ? `"${envName}"` : envName;
+  return `conda env remove -n ${arg}`;
 }
 
 /** AppData 孤儿残留（已卸载软件遗留目录） */
@@ -440,6 +597,405 @@ export default function Cleanup() {
     }
   }
 
+  // 高级 · conda 环境总览：卡片只做入口；环境列表 / pkgs 包缓存 / 确认 / 结果都在独立弹窗里
+  const [condaOpen, setCondaOpen] = useState(false);
+  const [condaPhase, setCondaPhase] = useState<CondaModalPhase>("idle");
+  const [condaScan, setCondaScan] = useState<CondaEnvScan | null>(null);
+  const [condaNoConda, setCondaNoConda] = useState(false);
+  const [condaScanning, setCondaScanning] = useState(false);
+  const [condaCleanElapsed, setCondaCleanElapsed] = useState(0);
+  const [condaError, setCondaError] = useState("");
+  const [condaClean, setCondaClean] = useState<CondaCleanReport | null>(null);
+  const [condaExpanded, setCondaExpanded] = useState<Set<string>>(new Set(["pkgs"]));
+  const [condaCopied, setCondaCopied] = useState("");
+  const condaBusy = condaScanning || condaPhase === "cleaning";
+
+  async function startCondaScan() {
+    if (condaBusy) return;
+    setCondaScanning(true);
+    setCondaError("");
+    setCondaNoConda(false);
+    try {
+      const r = await invoke<CondaEnvScan>("scan_conda_envs");
+      if (!r.available) {
+        setCondaScan(null);
+        setCondaNoConda(true);
+        setCondaOpen(false);
+        setCondaPhase("idle");
+        return;
+      }
+      setCondaScan(r);
+      setCondaExpanded(new Set(["pkgs"]));
+      setCondaClean(null);
+      setCondaPhase("ready");
+      setCondaOpen(true);
+    } catch (e) {
+      setCondaError(String(e));
+    } finally {
+      setCondaScanning(false);
+    }
+  }
+
+  async function rescanCondaModal() {
+    if (condaBusy) return;
+    setCondaScanning(true);
+    setCondaError("");
+    try {
+      const r = await invoke<CondaEnvScan>("scan_conda_envs");
+      if (!r.available) {
+        setCondaScan(null);
+        setCondaNoConda(true);
+        setCondaOpen(false);
+        setCondaPhase("idle");
+        return;
+      }
+      setCondaScan(r);
+      setCondaExpanded((cur) => (cur.has("pkgs") ? cur : new Set(cur).add("pkgs")));
+      setCondaPhase("ready");
+    } catch (e) {
+      setCondaError(String(e));
+    } finally {
+      setCondaScanning(false);
+    }
+  }
+
+  function openCondaModal() {
+    if (!condaScan || condaBusy) return;
+    setCondaError("");
+    setCondaOpen(true);
+    if (condaPhase !== "confirm" && condaPhase !== "done") setCondaPhase("ready");
+  }
+
+  function closeCondaModal() {
+    if (condaPhase === "cleaning") return;
+    setCondaOpen(false);
+    if (condaPhase === "confirm" || condaPhase === "done") setCondaPhase("ready");
+  }
+
+  /** 用 conda 官方命令清理包缓存（后端调用 conda clean --all，只清未使用项） */
+  async function doCondaClean() {
+    if (condaPhase === "cleaning") return;
+    setCondaPhase("cleaning");
+    setCondaError("");
+    try {
+      const r = await invoke<CondaCleanReport>("clean_conda_pkgs");
+      setCondaClean(r);
+      setCondaPhase("done");
+      loadStats();
+      // 清理后静默重扫，供结果页/主弹窗展示最新数据（失败不影响结果弹窗）
+      try {
+        const s = await invoke<CondaEnvScan>("scan_conda_envs");
+        if (s.available) setCondaScan(s);
+      } catch {
+        // 忽略：结果弹窗已显示官方返回的数据
+      }
+    } catch (e) {
+      setCondaError(String(e));
+      setCondaPhase("ready");
+    }
+  }
+
+  /** 复制删除环境的官方命令（不代为删除） */
+  async function copyCondaRemoveCmd(envName: string) {
+    const cmd = condaRemoveCmd(envName);
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCondaCopied(envName);
+      window.setTimeout(() => {
+        setCondaCopied((cur) => (cur === envName ? "" : cur));
+      }, 1500);
+    } catch (e) {
+      alert(`没能复制到剪贴板，请手动复制：\n${cmd}\n\n原因：${String(e)}`);
+    }
+  }
+
+  function toggleCondaExpanded(key: string) {
+    setCondaExpanded((cur) => {
+      const s = new Set(cur);
+      if (s.has(key)) s.delete(key);
+      else s.add(key);
+      return s;
+    });
+  }
+
+  const condaMaxEnvSize = useMemo(
+    () => Math.max(1, ...(condaScan?.envs.map((e) => e.sizeBytes) ?? [1])),
+    [condaScan],
+  );
+  const condaBars = useMemo(() => {
+    if (!condaScan) return [] as { key: string; name: string; tag: string; sizeBytes: number; isPkgs: boolean }[];
+    const bars: { key: string; name: string; tag: string; sizeBytes: number; isPkgs: boolean }[] = condaScan.envs.map((e) => ({
+      key: `env:${e.name}`,
+      name: e.name,
+      tag: e.isBase ? "基础环境" : "",
+      sizeBytes: e.sizeBytes,
+      isPkgs: false,
+    }));
+    if (condaScan.pkgs) {
+      bars.push({ key: "pkgs", name: "pkgs", tag: "共享缓存", sizeBytes: condaScan.pkgs.sizeBytes, isPkgs: true });
+    }
+    return bars;
+  }, [condaScan]);
+  const condaBarMax = useMemo(() => Math.max(1, ...condaBars.map((b) => b.sizeBytes)), [condaBars]);
+
+  // 高级 · 软件残留与数据盘点：工具残留 / AppData 双 Tab 盘点，勾选后二次确认永久删除
+  const [resOpen, setResOpen] = useState(false);
+  const [resPhase, setResPhase] = useState<ResiduePhase>("idle");
+  const [resTab, setResTab] = useState<"tool" | "appdata">("tool");
+  const [toolScan, setToolScan] = useState<ToolResidueScan | null>(null);
+  const [appInv, setAppInv] = useState<AppDataInventory | null>(null);
+  const [resChecked, setResChecked] = useState<Set<string>>(new Set());
+  const [resExpanded, setResExpanded] = useState<Set<string>>(new Set());
+  const [resExpandedGroups, setResExpandedGroups] = useState<Set<string>>(new Set());
+  const [resScanElapsed, setResScanElapsed] = useState(0);
+  const [resCleanElapsed, setResCleanElapsed] = useState(0);
+  const [resClean, setResClean] = useState<ResidueCleanReport | null>(null);
+  const [resError, setResError] = useState("");
+  const [resRefreshing, setResRefreshing] = useState(false);
+  const [adSearch, setAdSearch] = useState("");
+  const [adFilter, setAdFilter] = useState<"all" | "residue" | "in_use" | "locked">("all");
+  const resModalBusy = resPhase === "cleaning";
+
+  async function startResidueScan() {
+    if (resPhase === "scanning" || resPhase === "cleaning" || resRefreshing) return;
+    setResOpen(true);
+    setResPhase("scanning");
+    setResError("");
+    setResClean(null);
+    setResScanElapsed(0);
+    try {
+      const [t, a] = await Promise.all([
+        invoke<ToolResidueScan>("scan_tool_residue"),
+        invoke<AppDataInventory>("scan_appdata_inventory"),
+      ]);
+      setToolScan(t);
+      setAppInv(a);
+      setResChecked(new Set());
+      setResExpanded(new Set());
+      setResExpandedGroups(new Set());
+      setResPhase("ready");
+    } catch (e) {
+      setResError(String(e));
+      setResPhase(toolScan && appInv ? "ready" : "idle");
+      setResOpen(false);
+    }
+  }
+
+  /** 打开已扫描的盘点弹窗（不重扫、保留勾选） */
+  function openResidueModal() {
+    if (!toolScan || !appInv || resPhase === "scanning" || resPhase === "cleaning" || resRefreshing) return;
+    setResError("");
+    setResOpen(true);
+    if (resPhase !== "confirm" && resPhase !== "done") setResPhase("ready");
+  }
+
+  function closeResidueModal() {
+    if (resPhase === "scanning" || resPhase === "cleaning") return;
+    setResOpen(false);
+    if (resPhase === "confirm" || resPhase === "done") setResPhase("ready");
+  }
+
+  /** 清理完成 → 关闭结果弹窗，后台静默重扫刷新卡片摘要 */
+  async function finishResidueDone() {
+    if (resRefreshing) return;
+    setResOpen(false);
+    setResClean(null);
+    setResChecked(new Set());
+    setResPhase("idle");
+    setResError("");
+    setResRefreshing(true);
+    try {
+      const [t, a] = await Promise.all([
+        invoke<ToolResidueScan>("scan_tool_residue"),
+        invoke<AppDataInventory>("scan_appdata_inventory"),
+      ]);
+      setToolScan(t);
+      setAppInv(a);
+      setResExpanded(new Set());
+      setResExpandedGroups(new Set());
+    } catch (e) {
+      setResError(String(e));
+    } finally {
+      setResRefreshing(false);
+    }
+  }
+
+  async function doResidueClean() {
+    if (resPhase === "cleaning" || resChecked.size === 0) return;
+    const ids = [...resChecked];
+    setResPhase("cleaning");
+    setResError("");
+    setResClean(null);
+    setResCleanElapsed(0);
+    try {
+      const r = await invoke<ResidueCleanReport>("clean_residue_items", { ids });
+      setResClean(r);
+      setResPhase("done");
+      loadStats();
+    } catch (e) {
+      setResError(String(e));
+      setResPhase("ready");
+    }
+  }
+
+  /** 批量勾选/取消（传入 id 全部已选 → 全取消，否则全选） */
+  function toggleResidueIds(ids: string[]) {
+    if (ids.length === 0) return;
+    setResChecked((cur) => {
+      const all = ids.every((id) => cur.has(id));
+      const s = new Set(cur);
+      for (const id of ids) {
+        if (all) s.delete(id);
+        else s.add(id);
+      }
+      return s;
+    });
+  }
+
+  function toggleResidueId(id: string) {
+    setResChecked((cur) => {
+      const s = new Set(cur);
+      if (s.has(id)) s.delete(id);
+      else s.add(id);
+      return s;
+    });
+  }
+
+  function toggleResidueExpand(key: string) {
+    setResExpanded((cur) => {
+      const s = new Set(cur);
+      if (s.has(key)) s.delete(key);
+      else s.add(key);
+      return s;
+    });
+  }
+
+  function toggleResidueGroupExpand(key: string) {
+    setResExpandedGroups((cur) => {
+      const s = new Set(cur);
+      if (s.has(key)) s.delete(key);
+      else s.add(key);
+      return s;
+    });
+  }
+
+  /** 可勾选 id → 展示/警告元数据（工具项 + 非 locked 的 AppData 目录） */
+  const residuePickMeta = useMemo(() => {
+    const m = new Map<string, ResiduePickMeta>();
+    for (const it of toolScan?.items ?? []) {
+      const id = toolItemKey(it);
+      m.set(id, { id, label: it.displayPath, sizeBytes: it.sizeBytes, kind: it.group, risk: it.risk });
+    }
+    for (const d of appInv?.dirs ?? []) {
+      if (d.category === "locked") continue;
+      const id = appDirKey(d);
+      m.set(id, {
+        id,
+        label: d.relPath,
+        sizeBytes: d.sizeBytes,
+        kind: "appdata",
+        risk: d.category === "in_use" ? "inuse" : "",
+      });
+    }
+    return m;
+  }, [toolScan, appInv]);
+
+  const residueSelected = useMemo(() => {
+    const arr: ResiduePickMeta[] = [];
+    for (const id of resChecked) {
+      const meta = residuePickMeta.get(id);
+      if (meta) arr.push(meta);
+    }
+    return arr;
+  }, [resChecked, residuePickMeta]);
+
+  const residueSelectedSize = useMemo(
+    () => residueSelected.reduce((s, m) => s + m.sizeBytes, 0),
+    [residueSelected],
+  );
+
+  const residueWarnCounts = useMemo(() => {
+    let data = 0;
+    let skills = 0;
+    let profile = 0;
+    let inuse = 0;
+    let cache = 0;
+    for (const m of residueSelected) {
+      if (m.kind === "data" || m.risk === "history") data += 1;
+      if (m.risk === "skills") skills += 1;
+      if (m.risk === "profile") profile += 1;
+      if (m.risk === "inuse") inuse += 1;
+      if (m.kind === "cache") cache += 1;
+    }
+    return { data, skills, profile, inuse, cache };
+  }, [residueSelected]);
+
+  /** AppData 按软件分组（组内任一 locked 则整组 locked；否则任一 in_use 则 in_use；否则 residue） */
+  const appDataGroups = useMemo(() => {
+    const map = new Map<string, AppDataDirInfo[]>();
+    for (const d of appInv?.dirs ?? []) {
+      const key = d.softwareKey || d.software || d.name;
+      const list = map.get(key);
+      if (list) list.push(d);
+      else map.set(key, [d]);
+    }
+    const groups: AppDataGroup[] = [];
+    for (const [key, dirs] of map) {
+      const sorted = [...dirs].sort((a, b) => b.sizeBytes - a.sizeBytes);
+      const locked = sorted.some((d) => d.category === "locked");
+      const category: AppDataGroup["category"] = locked
+        ? "locked"
+        : sorted.some((d) => d.category === "in_use")
+          ? "in_use"
+          : "residue";
+      const lockedReason: AppDataGroup["lockedReason"] = locked
+        ? sorted.find((d) => d.category === "locked" && d.lockedReason)?.lockedReason ?? "system"
+        : "";
+      groups.push({
+        key,
+        software: sorted[0].software || key,
+        dirs: sorted,
+        sizeBytes: sorted.reduce((s, d) => s + d.sizeBytes, 0),
+        category,
+        lockedReason,
+      });
+    }
+    groups.sort((a, b) => b.sizeBytes - a.sizeBytes);
+    return groups;
+  }, [appInv]);
+
+  const appFilterCounts = useMemo(() => {
+    const counts = { all: 0, residue: 0, in_use: 0, locked: 0 };
+    for (const g of appDataGroups) {
+      counts.all += g.dirs.length;
+      counts[g.category] += g.dirs.length;
+    }
+    return counts;
+  }, [appDataGroups]);
+
+  const visibleAppGroups = useMemo(() => {
+    const q = adSearch.trim().toLowerCase();
+    return appDataGroups.filter((g) => {
+      if (adFilter !== "all" && g.category !== adFilter) return false;
+      if (!q) return true;
+      const hay = [g.software, ...g.dirs.flatMap((d) => [d.name, d.relPath, d.path])].join(" ").toLowerCase();
+      return hay.includes(q);
+    });
+  }, [appDataGroups, adFilter, adSearch]);
+
+  const visibleSelectableAppIds = useMemo(
+    () =>
+      visibleAppGroups.flatMap((g) =>
+        g.dirs.filter((d) => d.category !== "locked").map((d) => appDirKey(d)),
+      ),
+    [visibleAppGroups],
+  );
+
+  const allVisibleAppSelected = useMemo(
+    () => visibleSelectableAppIds.length > 0 && visibleSelectableAppIds.every((id) => resChecked.has(id)),
+    [visibleSelectableAppIds, resChecked],
+  );
+
   const items = scan?.items ?? [];
 
   async function load() {
@@ -597,6 +1153,38 @@ export default function Cleanup() {
       cancelled = true;
     };
   }, [deepPhase]);
+
+  // 残留盘点：扫描/清理进行中每秒 tick “已用时”；进入即清零、离开即停表
+  useEffect(() => {
+    if (resPhase !== "scanning") {
+      setResScanElapsed(0);
+      return;
+    }
+    setResScanElapsed(0);
+    const t = setInterval(() => setResScanElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [resPhase]);
+
+  useEffect(() => {
+    if (resPhase !== "cleaning") {
+      setResCleanElapsed(0);
+      return;
+    }
+    setResCleanElapsed(0);
+    const t = setInterval(() => setResCleanElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [resPhase]);
+
+  // conda 清理：进行中每秒 tick “已用时”
+  useEffect(() => {
+    if (condaPhase !== "cleaning") {
+      setCondaCleanElapsed(0);
+      return;
+    }
+    setCondaCleanElapsed(0);
+    const t = setInterval(() => setCondaCleanElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [condaPhase]);
 
   return (
     <div className="flex h-full flex-col">
@@ -1061,6 +1649,180 @@ export default function Cleanup() {
                     className="mt-3 rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)]"
                   >
                     {sysPhase === "idle" ? "分析（只读，需管理员）" : "重新分析"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 高级 · conda 环境总览——卡片只做入口，环境列表 / 包缓存清理都在独立弹窗里 */}
+            <div className="mb-6">
+              <div className="mb-2 flex items-center gap-2">
+                <span className="flex items-center gap-1.5 text-sm font-semibold">
+                  <Terminal size={15} />
+                  高级 · conda 环境总览
+                </span>
+                <span className="text-xs text-[var(--color-text-secondary)]">
+                  看清本机的 conda 环境和包缓存；清理只走官方命令
+                </span>
+              </div>
+              <div className="rounded-2xl bg-[var(--color-surface)] p-4 shadow-[var(--shadow-card)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold">
+                    查看本机 conda 环境与包缓存（miniconda / anaconda）
+                  </span>
+                  <span className="rounded-full bg-[var(--color-good-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-good-text)]">
+                    无需管理员
+                  </span>
+                  <span className="rounded-full bg-[var(--color-tag-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-tag-text)]">
+                    只看不删
+                  </span>
+                </div>
+                <div className="mt-1.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                  不用打开庞大的 Anaconda Navigator：一页看清 conda 装在哪、有哪些 Python
+                  环境，以及每个环境的大小、Python 版本、包数量和最近改动时间，方便你判断哪些还用得上。
+                  <code className="mx-0.5 rounded bg-[var(--color-bg)] px-1 py-px font-mono text-[11.5px]">pkgs</code>
+                  包缓存与环境硬链接共享、不能手删，清理只交给 conda 官方命令。
+                </div>
+                <div className="mt-0.5 text-xs leading-relaxed">
+                  <span className="text-[var(--color-text-secondary)]">查看会怎样：</span>
+                  全程只读，不改任何东西。清理只清未使用的压缩包 / 包缓存，不碰在用环境；以后装包时会按需重新下载。
+                </div>
+
+                {condaScanning ? (
+                  <div className="mt-3 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                    <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
+                    正在检查 conda 环境与 pkgs 缓存（只读，不删任何东西）……
+                  </div>
+                ) : condaNoConda && !condaScan ? (
+                  <div className="mt-3 rounded-xl border border-[var(--color-warn-border)] bg-[var(--color-warn-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-warn-text)]">
+                    <b>未检测到 conda</b>：在常见位置（用户目录与 ProgramData 下的 miniconda3、anaconda3）都没找到
+                    conda.exe。
+                    <div className="mt-1 text-[11.5px] text-[var(--color-text-secondary)]">
+                      如果装过 Anaconda / Miniconda 但装在别处，可以先手动打开终端确认 conda
+                      的位置；本功能只认这几个默认位置。
+                    </div>
+                  </div>
+                ) : condaScan ? (
+                  <div className="mt-3 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                    最近一次扫描：<b className="text-[var(--color-text-main)]">{condaScan.envs.length} 个环境</b> ·
+                    环境本体合计{" "}
+                    <b className="text-[var(--color-text-main)]">{formatBytes(condaScan.envsTotalBytes)}</b>
+                    {condaScan.pkgs && (
+                      <>
+                        {" "}
+                        · 包缓存{" "}
+                        <b className="text-[var(--color-text-main)]">{formatBytes(condaScan.pkgs.sizeBytes)}</b>
+                      </>
+                    )}
+                  </div>
+                ) : null}
+                {condaError && !condaOpen && (
+                  <div className="mt-3 rounded-xl bg-[var(--color-warn-bg-strong)] px-3.5 py-2.5 text-xs text-[var(--color-warn-text)]">
+                    {condaError}
+                  </div>
+                )}
+
+                {condaScanning ? null : condaNoConda && !condaScan ? (
+                  <button
+                    onClick={() => void startCondaScan()}
+                    disabled={condaBusy}
+                    className="mt-3 rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                  >
+                    重新检查
+                  </button>
+                ) : condaScan ? (
+                  <button
+                    onClick={openCondaModal}
+                    disabled={condaBusy}
+                    className="mt-3 rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                  >
+                    打开环境总览（查看 / 清理包缓存）
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => void startCondaScan()}
+                    disabled={condaBusy}
+                    className="mt-3 rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                  >
+                    开始扫描（只读）
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* 高级 · 软件残留与数据盘点——卡片只做入口，双 Tab 盘点列表在独立弹窗里 */}
+            <div className="mb-6">
+              <div className="mb-2 flex items-center gap-2">
+                <span className="flex items-center gap-1.5 text-sm font-semibold">
+                  <Layers size={15} />
+                  高级 · 软件残留与数据盘点
+                </span>
+                <span className="text-xs text-[var(--color-text-secondary)]">
+                  不判断已卸载，只列事实，由你勾选清理
+                </span>
+              </div>
+              <div className="rounded-2xl bg-[var(--color-surface)] p-4 shadow-[var(--shadow-card)]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-sm font-semibold">
+                    盘点工具残留缓存与 AppData 里的软件目录
+                  </span>
+                  <span className="rounded-full bg-[var(--color-good-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-good-text)]">
+                    无需管理员
+                  </span>
+                  <span className="rounded-full bg-[var(--color-tag-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-tag-text)]">
+                    只列事实
+                  </span>
+                  <span className="rounded-full bg-[var(--color-tag-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-tag-text)]">
+                    默认全不勾
+                  </span>
+                </div>
+                <div className="mt-1.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                  把已知工具留下的缓存 / 任务数据（opencode、codex、puppeteer…）和 AppData
+                  里全部软件目录一次列出来：
+                  <b className="text-[var(--color-text-main)]">大小、最近写入、归属</b>
+                  都写清楚——不替你判断“已卸载”，也不自动删，由你看完再勾。
+                </div>
+                <div className="mt-0.5 text-xs leading-relaxed">
+                  <span className="text-[var(--color-text-secondary)]">删了会怎样：</span>⚠
+                  删除不可恢复：缓存删了会按需重新下载，但
+                  <b className="text-[var(--color-text-main)]">历史会话 / 任务 / 自写技能删了就没了</b>
+                  。拿不准就先点开目录看看，或者干脆别勾。
+                </div>
+
+                {resError && !resOpen && (
+                  <div className="mt-3 rounded-xl bg-[var(--color-warn-bg-strong)] px-3.5 py-2.5 text-xs text-[var(--color-warn-text)]">
+                    {resError}
+                  </div>
+                )}
+
+                {toolScan && appInv ? (
+                  <>
+                    <div className="mt-3 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                      最近一次扫描：工具残留{" "}
+                      <b className="text-[var(--color-text-main)]">
+                        {toolScan.totalCount} 项 · {formatBytes(toolScan.totalSize)}
+                      </b>
+                      ；AppData{" "}
+                      <b className="text-[var(--color-text-main)]">
+                        {appInv.totalCount} 个目录 · {formatBytes(appInv.totalSize)}
+                      </b>
+                      （按软件分组全部列出）
+                    </div>
+                    <button
+                      onClick={openResidueModal}
+                      disabled={resPhase === "scanning" || resPhase === "cleaning" || resRefreshing}
+                      className="mt-3 rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                    >
+                      {resRefreshing ? "正在刷新…" : "打开盘点列表（查看 / 清理）"}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={() => void startResidueScan()}
+                    disabled={resPhase === "scanning" || resRefreshing}
+                    className="mt-3 rounded-xl border border-[var(--color-line)] px-4 py-2 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                  >
+                    开始扫描（只读）
                   </button>
                 )}
               </div>
@@ -2574,6 +3336,1289 @@ export default function Cleanup() {
             )}
           </AnimatePresence>
 
+          {/* 高级 · conda 环境总览 · 主弹窗（环境列表 + pkgs 包缓存） */}
+          <AnimatePresence>
+            {condaOpen && condaScan && condaPhase !== "idle" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 p-6"
+                onClick={closeCondaModal}
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="flex max-h-[88%] w-full max-w-[860px] flex-col overflow-hidden rounded-3xl bg-[var(--color-surface)] shadow-[var(--shadow-card-hover)]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* 头部：图标 + 标题 + 一句话 + 重新扫描 / 关闭 */}
+                  <div className="flex items-start gap-3.5 px-7 pt-6 pb-4">
+                    <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] bg-[var(--color-primary-soft)] text-[var(--color-primary-dark)]">
+                      <Terminal size={24} strokeWidth={1.8} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xl font-bold leading-[1.35] tracking-[.2px]">conda 环境总览</div>
+                      <div className="mt-0.5 text-[13px] leading-relaxed text-[var(--color-text-secondary)]">
+                        本机的 conda 装在哪、有哪些 Python 环境、每个环境多大，都在这一页——
+                        <b className="font-semibold text-[var(--color-text-main)]">不用打开庞大的 Anaconda Navigator</b>。
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => void rescanCondaModal()}
+                      disabled={condaBusy}
+                      title="重新扫描"
+                      className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)] disabled:opacity-50"
+                    >
+                      <RotateCcw size={17} />
+                    </button>
+                    <button
+                      onClick={closeCondaModal}
+                      disabled={condaPhase === "cleaning"}
+                      title="关闭"
+                      className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)] disabled:opacity-50"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  {/* 概览：左合计 + 右各目录占用对比条 */}
+                  <div className="mx-7 flex items-stretch gap-6 rounded-2xl bg-[var(--color-bg)] px-5 py-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-2xl font-bold leading-tight tabular-nums">
+                        {formatBytes(condaScan.envsTotalBytes)}
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] text-[var(--color-text-secondary)]">
+                        环境本体合计（不含包缓存）
+                      </div>
+                      <div className="mt-2.5 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[11.5px] text-[var(--color-text-secondary)]">
+                        <span>
+                          <b className="text-[13.5px] font-bold text-[var(--color-text-main)]">
+                            {condaScan.envs.length}
+                          </b>{" "}
+                          个环境
+                        </span>
+                        <span>
+                          <b className="text-[12.5px] font-bold text-[var(--color-text-main)]">
+                            {condaScan.condaVersion || "—"}
+                          </b>{" "}
+                          conda 版本
+                        </span>
+                      </div>
+                      <div className="mt-1 break-all text-[11.5px] text-[var(--color-text-secondary)]">
+                        conda 位置：<span className="font-mono text-[11px]">{condaScan.condaPath}</span>
+                      </div>
+                    </div>
+                    <div className="w-[46%] shrink-0">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <span className="text-xs font-semibold">各目录占用对比</span>
+                        <span className="text-[11px] text-[var(--color-text-secondary)]">条形越长占用越大</span>
+                      </div>
+                      <div className="mt-2 space-y-1.5">
+                        {condaBars.map((b) => (
+                          <div
+                            key={b.key}
+                            className="grid grid-cols-[132px_1fr_64px] items-center gap-2 text-[11.5px]"
+                          >
+                            <span className="flex items-center gap-1 overflow-hidden" title={b.name}>
+                              <span className="truncate font-mono text-[11px]">{b.name}</span>
+                              {b.tag && (
+                                <span
+                                  className={[
+                                    "shrink-0 rounded-full px-1.5 py-px text-[10px] font-semibold",
+                                    b.isPkgs
+                                      ? "bg-[var(--color-warn-bg-strong)] text-[var(--color-warn-text)]"
+                                      : "bg-[var(--color-tag-bg)] text-[var(--color-tag-text)]",
+                                  ].join(" ")}
+                                >
+                                  {b.tag}
+                                </span>
+                              )}
+                            </span>
+                            <span className="h-2 overflow-hidden rounded-full bg-[var(--color-line)]">
+                              <span
+                                className="block h-full rounded-full"
+                                style={{
+                                  width: `${Math.max(2, Math.round((b.sizeBytes / condaBarMax) * 100))}%`,
+                                  backgroundColor: b.isPkgs
+                                    ? "var(--color-warn-gradient)"
+                                    : "var(--color-primary)",
+                                }}
+                              />
+                            </span>
+                            <span className="text-right font-semibold tabular-nums">
+                              {formatBytes(b.sizeBytes)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 环境列表 */}
+                  <div className="mt-4 mb-2 flex flex-wrap items-baseline gap-2 px-7">
+                    <span className="text-[13px] font-bold">环境列表（{condaScan.envs.length} 个）</span>
+                    <span className="text-[11.5px] text-[var(--color-text-secondary)]">
+                      点开看详情 · base 是 conda 自带的基础环境，一般别动
+                    </span>
+                  </div>
+
+                  <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-1.5">
+                    {condaScan.envs.length === 0 && (
+                      <div className="mb-2.5 rounded-[14px] bg-[var(--color-bg)] px-4 py-6 text-center text-xs text-[var(--color-text-secondary)]">
+                        没有发现可列出的 conda 环境。
+                      </div>
+                    )}
+                    {condaScan.envs.map((env) => {
+                      const key = `env:${env.name}`;
+                      const open = condaExpanded.has(key);
+                      return (
+                        <div
+                          key={key}
+                          className="mb-2.5 overflow-hidden rounded-[14px] bg-[var(--color-bg)] transition-shadow hover:shadow-[var(--shadow-card)]"
+                        >
+                          <button
+                            onClick={() => toggleCondaExpanded(key)}
+                            className="flex w-full items-center gap-3 py-2.5 pr-3 pl-3.5 text-left"
+                          >
+                            <span
+                              className={[
+                                "flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px]",
+                                env.isBase
+                                  ? "bg-[var(--color-primary-soft)] text-[var(--color-primary-dark)]"
+                                  : "bg-[var(--color-tag-bg)] text-[var(--color-tag-text)]",
+                              ].join(" ")}
+                            >
+                              {env.isBase ? <Home size={18} /> : <Layers size={18} />}
+                            </span>
+                            <span className="min-w-0 flex-1">
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-bold">{env.name}</span>
+                                <span className="rounded-full bg-[var(--color-tag-bg)] px-2 py-px text-[10.5px] font-semibold text-[var(--color-tag-text)]">
+                                  {env.isBase ? "基础环境" : "命名环境"}
+                                </span>
+                                {env.pythonVersion && (
+                                  <span className="rounded-full bg-[var(--color-primary-soft)] px-2 py-px text-[10.5px] font-semibold text-[var(--color-primary-dark)]">
+                                    Python {env.pythonVersion}
+                                  </span>
+                                )}
+                                <span className="text-[11.5px] text-[var(--color-text-secondary)]">
+                                  <b className="font-semibold text-[var(--color-text-main)]">{env.packageCount}</b>{" "}
+                                  个包 ·{" "}
+                                  <b className="font-semibold text-[var(--color-text-main)]">
+                                    {formatBytes(env.sizeBytes)}
+                                  </b>
+                                </span>
+                              </span>
+                              <span className="mt-0.5 block truncate text-[11.5px] text-[var(--color-text-secondary)]">
+                                最近改动 {fmtDate(env.lastChanged)} ·{" "}
+                                <span className="font-mono text-[11px]">{env.path}</span>
+                              </span>
+                            </span>
+                            <span className="flex w-[110px] shrink-0 items-center gap-2">
+                              <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--color-line)]">
+                                <span
+                                  className="block h-full rounded-full bg-[var(--color-primary)]"
+                                  style={{
+                                    width: `${Math.max(4, Math.round((env.sizeBytes / condaMaxEnvSize) * 100))}%`,
+                                  }}
+                                />
+                              </span>
+                              <ChevronDown
+                                size={15}
+                                className={[
+                                  "shrink-0 text-[var(--color-text-secondary)] transition-transform",
+                                  open ? "rotate-180" : "",
+                                ].join(" ")}
+                              />
+                            </span>
+                          </button>
+                          {open && (
+                            <div className="px-3 pb-3 pl-[60px]">
+                              <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] px-3.5 py-3">
+                                <div className="grid grid-cols-2 gap-x-5 gap-y-2 text-[11.5px]">
+                                  <div>
+                                    <div className="text-[var(--color-text-secondary)]">Python 版本</div>
+                                    <div className="mt-0.5 font-semibold">{env.pythonVersion || "—"}</div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[var(--color-text-secondary)]">已安装包</div>
+                                    <div className="mt-0.5 font-semibold">{env.packageCount} 个</div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[var(--color-text-secondary)]">最近改动</div>
+                                    <div className="mt-0.5 font-semibold">
+                                      {fmtDateTime(env.lastChanged)}
+                                      {env.lastChanged > 0 ? `（${relTime(env.lastChanged)}）` : ""}
+                                    </div>
+                                  </div>
+                                  <div>
+                                    <div className="text-[var(--color-text-secondary)]">占用空间</div>
+                                    <div className="mt-0.5 font-semibold">
+                                      {formatBytes(env.sizeBytes)}（{env.fileCount.toLocaleString()} 个文件）
+                                      {env.isBase ? "（不含包缓存）" : ""}
+                                    </div>
+                                  </div>
+                                  <div className="col-span-2">
+                                    <div className="text-[var(--color-text-secondary)]">目录</div>
+                                    <div className="mt-0.5 break-all font-mono text-[11px]">{env.path}</div>
+                                  </div>
+                                </div>
+                                <div className="mt-2.5 rounded-[10px] bg-[var(--color-bg)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                                  {env.isBase ? (
+                                    "conda 自带的基础环境，conda 本身也装在这里。一般不建议删除；只有确实不用 conda 了才考虑卸载整个 miniconda。"
+                                  ) : (
+                                    <>
+                                      用不上的环境可以在终端用 conda 官方命令删除：
+                                      <code className="mx-1 rounded bg-[var(--color-line)] px-1 py-px font-mono text-[11px] text-[var(--color-text-main)]">
+                                        {condaRemoveCmd(env.name)}
+                                      </code>
+                                      （我们不会替你删，也不会动里面的代码和项目）。
+                                    </>
+                                  )}
+                                </div>
+                                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                  <button
+                                    onClick={() => void openInExplorer(env.path, true)}
+                                    className="inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-1.5 text-[11.5px] font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)]"
+                                  >
+                                    <FolderOpen size={13} />
+                                    打开目录
+                                  </button>
+                                  {!env.isBase && (
+                                    <button
+                                      onClick={() => void copyCondaRemoveCmd(env.name)}
+                                      className="inline-flex items-center gap-1.5 rounded-[10px] bg-[var(--color-primary-soft)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--color-primary-dark)] transition-colors hover:bg-[var(--color-primary)] hover:text-white"
+                                    >
+                                      <Copy size={13} />
+                                      {condaCopied === env.name ? "已复制" : "复制删除命令"}
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+
+                    {/* 包缓存 pkgs（与环境硬链接共享；只清 conda 报告的可清项） */}
+                    {(() => {
+                      const pkgs = condaScan.pkgs;
+                      if (!pkgs) return null;
+                      const pOpen = condaExpanded.has("pkgs");
+                      return (
+                        <>
+                          <div className="mt-4 mb-2 flex flex-wrap items-baseline gap-2">
+                            <span className="text-[13px] font-bold">包缓存 pkgs（共享目录）</span>
+                            <span className="text-[11.5px] text-[var(--color-text-secondary)]">
+                              和环境硬链接共享，不能手删，只能交给 conda 官方命令
+                            </span>
+                          </div>
+                          <div className="mb-2 overflow-hidden rounded-[14px] bg-[var(--color-bg)] transition-shadow hover:shadow-[var(--shadow-card)]">
+                            <button
+                              onClick={() => toggleCondaExpanded("pkgs")}
+                              disabled={condaPhase === "cleaning"}
+                              className="flex w-full items-center gap-3 py-2.5 pr-3 pl-3.5 text-left disabled:cursor-not-allowed"
+                            >
+                              <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] bg-[var(--color-warn-bg-strong)] text-[var(--color-warn-icon)]">
+                                <Box size={18} />
+                              </span>
+                              <span className="min-w-0 flex-1">
+                                <span className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-sm font-bold">pkgs 包缓存</span>
+                                  <span className="rounded-full bg-[var(--color-warn-bg-strong)] px-2 py-px text-[10.5px] font-semibold text-[var(--color-warn-text)]">
+                                    只能官方清理
+                                  </span>
+                                  <span className="text-[11.5px] text-[var(--color-text-secondary)]">
+                                    {pkgs.packageDirCount} 个包目录 ·{" "}
+                                    <b className="font-semibold text-[var(--color-text-main)]">
+                                      {formatBytes(pkgs.sizeBytes)}
+                                    </b>
+                                  </span>
+                                </span>
+                                <span className="mt-0.5 block truncate text-[11.5px] text-[var(--color-text-secondary)]">
+                                  conda 报告可清{" "}
+                                  <b className="font-semibold text-[var(--color-warn-text-strong)]">
+                                    ≈ {formatBytes(pkgs.reclaimableBytes)}
+                                  </b>{" "}
+                                  · <span className="font-mono text-[11px]">{pkgs.path}</span>
+                                </span>
+                              </span>
+                              <span className="flex w-[110px] shrink-0 items-center gap-2">
+                                <span className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--color-line)]">
+                                  <span
+                                    className="block h-full rounded-full bg-[var(--color-warn-gradient)]"
+                                    style={{
+                                      width: `${Math.max(4, Math.round((pkgs.sizeBytes / condaBarMax) * 100))}%`,
+                                    }}
+                                  />
+                                </span>
+                                <ChevronDown
+                                  size={15}
+                                  className={[
+                                    "shrink-0 text-[var(--color-text-secondary)] transition-transform",
+                                    pOpen ? "rotate-180" : "",
+                                  ].join(" ")}
+                                />
+                              </span>
+                            </button>
+                            {pOpen && (
+                              <div className="px-3 pb-3 pl-[60px]">
+                                <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] px-3.5 py-3">
+                                  <div className="text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                                    conda 自己报告的
+                                    <b className="font-semibold text-[var(--color-text-main)]">可清项</b>
+                                    （dry-run 只读估算）；其余 pkgs 内容正被在用环境引用，不会动：
+                                  </div>
+                                  <div className="mt-2 grid grid-cols-2 gap-2">
+                                    <div className="rounded-[10px] bg-[var(--color-bg)] px-2.5 py-2">
+                                      <div className="text-[11px] text-[var(--color-text-secondary)]">
+                                        压缩包 tarballs · {pkgs.tarballCount} 个
+                                      </div>
+                                      <div className="mt-0.5 text-[12.5px] font-bold tabular-nums">
+                                        {formatBytes(pkgs.tarballBytes)}
+                                      </div>
+                                    </div>
+                                    <div className="rounded-[10px] bg-[var(--color-bg)] px-2.5 py-2">
+                                      <div className="text-[11px] text-[var(--color-text-secondary)]">
+                                        未使用的包 · {pkgs.packageCount} 个
+                                      </div>
+                                      <div className="mt-0.5 text-[12.5px] font-bold tabular-nums">
+                                        {formatBytes(pkgs.packageBytes)}
+                                      </div>
+                                    </div>
+                                    <div className="rounded-[10px] bg-[var(--color-bg)] px-2.5 py-2">
+                                      <div className="text-[11px] text-[var(--color-text-secondary)]">索引缓存</div>
+                                      <div className="mt-0.5 text-[12.5px] font-bold tabular-nums">
+                                        {pkgs.indexCacheCount > 0 ? `${pkgs.indexCacheCount} 处` : "无"}
+                                      </div>
+                                    </div>
+                                    <div className="rounded-[10px] bg-[var(--color-bg)] px-2.5 py-2">
+                                      <div className="text-[11px] text-[var(--color-text-secondary)]">
+                                        临时文件 / 日志
+                                      </div>
+                                      <div className="mt-0.5 text-[12.5px] font-bold tabular-nums">
+                                        {pkgs.tempfileCount === 0 && pkgs.logfileCount === 0
+                                          ? "无"
+                                          : `${pkgs.tempfileCount} / ${pkgs.logfileCount}`}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {!pkgs.dryRunOk && pkgs.dryRunError && (
+                                    <div className="mt-2 rounded-[10px] bg-[var(--color-warn-bg-strong)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--color-warn-text)]">
+                                      conda 的 dry-run 估算没成功：{pkgs.dryRunError}
+                                    </div>
+                                  )}
+                                  <div className="mt-2.5 flex flex-wrap items-center gap-3 rounded-xl bg-[var(--color-primary-soft)] px-3.5 py-2.5">
+                                    <div className="min-w-0 flex-1 text-[11.5px] leading-relaxed">
+                                      {pkgs.dryRunOk ? (
+                                        <>
+                                          预计可释放{" "}
+                                          <b className="text-[13.5px] font-bold text-[var(--color-primary-dark)] tabular-nums">
+                                            ≈ {formatBytes(pkgs.reclaimableBytes)}
+                                          </b>
+                                          <span className="text-[var(--color-text-secondary)]">
+                                            （以清理后实际为准；可清的不多，可以攒多了再清）
+                                          </span>
+                                        </>
+                                      ) : (
+                                        <span className="text-[var(--color-text-secondary)]">
+                                          只读估算没成功，暂时无法预估可释放量；可稍后重新扫描再试
+                                        </span>
+                                      )}
+                                    </div>
+                                    <button
+                                      onClick={() => setCondaPhase("confirm")}
+                                      disabled={condaBusy || !pkgs.dryRunOk}
+                                      className="shrink-0 rounded-[10px] bg-[var(--color-primary)] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[var(--color-primary-dark)] disabled:cursor-not-allowed disabled:bg-[var(--color-tag-bg)] disabled:text-[var(--color-text-secondary)]"
+                                    >
+                                      用官方命令清理…
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        </>
+                      );
+                    })()}
+
+                    {condaPhase === "cleaning" && (
+                      <div className="mb-1 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                        <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
+                        正在运行 conda clean --all……已用时 {condaCleanElapsed} 秒（官方命令执行中，请稍候，完成后会弹窗告知）
+                      </div>
+                    )}
+                  </div>
+
+                  {condaError && (
+                    <div className="mx-7 mt-1 mb-2 rounded-xl bg-[var(--color-warn-bg-strong)] px-4 py-2.5 text-xs leading-relaxed text-[var(--color-warn-text)]">
+                      {condaError}
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-3.5 border-t border-[var(--color-line)] bg-[var(--color-surface)] px-7 pt-3 pb-4">
+                    <div className="flex min-w-0 flex-1 items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                      <ShieldCheck size={13} className="mt-0.5 shrink-0 text-[var(--color-primary)]" />
+                      <span>
+                        只读查看，不会自动删除任何环境；要删环境请用官方命令{" "}
+                        <code className="rounded bg-[var(--color-bg)] px-1 py-px font-mono text-[11px] text-[var(--color-text-main)]">
+                          conda env remove -n 名称
+                        </code>
+                        （在环境详情里可复制）。
+                      </span>
+                    </div>
+                    <button
+                      onClick={() => void openInExplorer(condaScan.baseDir, true)}
+                      className="inline-flex h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] px-3.5 text-xs font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)]"
+                    >
+                      <FolderOpen size={13} />
+                      打开 conda 目录
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 高级 · conda 环境总览 · 确认清理包缓存（只走官方命令） */}
+          <AnimatePresence>
+            {condaOpen && condaScan?.pkgs && condaPhase === "confirm" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-40 flex items-center justify-center bg-black/30 p-6"
+                onClick={() => setCondaPhase("ready")}
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="w-full max-w-[560px] rounded-2xl bg-[var(--color-surface)] p-7 shadow-[var(--shadow-card-hover)]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--color-primary-soft)] text-[var(--color-primary-dark)]">
+                      <ShieldCheck size={22} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-lg font-semibold">确认用 conda 官方命令清理包缓存？</span>
+                      <span className="mt-0.5 block text-xs text-[var(--color-text-secondary)]">
+                        预计可释放{" "}
+                        <b className="text-[13px] text-[var(--color-primary-dark)]">
+                          ≈ {formatBytes(condaScan.pkgs.reclaimableBytes)}
+                        </b>
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="mt-[18px] space-y-3">
+                    <div className="flex items-center gap-3.5 rounded-xl bg-[var(--color-bg)] px-4 py-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] text-sm font-bold text-white">
+                        1
+                      </span>
+                      <span className="min-w-0 text-sm">
+                        <span className="font-semibold">会运行本机 conda 的官方清理命令</span>
+                        <span className="mt-0.5 block text-xs text-[var(--color-text-secondary)]">
+                          命令：conda clean --all（后台执行，不弹黑窗、不用管理员）
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3.5 rounded-xl bg-[var(--color-bg)] px-4 py-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--color-primary)] text-sm font-bold text-white">
+                        2
+                      </span>
+                      <span className="min-w-0 text-sm">
+                        <span className="font-semibold">只清未使用的压缩包、未使用包与索引缓存</span>
+                        <span className="mt-0.5 block text-xs text-[var(--color-text-secondary)]">
+                          不碰正在用的 Python 环境，也不会改你的代码和项目
+                        </span>
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-3.5 rounded-xl bg-[var(--color-bg)] px-4 py-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--color-good-text)] text-sm font-bold text-white">
+                        ✓
+                      </span>
+                      <span className="min-w-0 text-sm">
+                        <span className="font-semibold">没有影响，以后装包时会按需重新下载</span>
+                        <span className="mt-0.5 block text-xs text-[var(--color-text-secondary)]">
+                          通常几秒到几十秒；完成后会弹窗告诉你实际释放了多少
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 rounded-[10px] bg-[var(--color-bg)] px-3.5 py-2.5 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                    pkgs 目录共 {formatBytes(condaScan.pkgs.sizeBytes)}，但大部分与在用环境共享不会动；实际释放以 conda
+                    清理结果为准。
+                  </div>
+
+                  <div className="mt-[22px] flex gap-3">
+                    <button
+                      onClick={() => setCondaPhase("ready")}
+                      className="flex-1 rounded-xl border border-[var(--color-line)] py-3 text-sm font-medium transition-colors hover:bg-[var(--color-bg)]"
+                    >
+                      再想想
+                    </button>
+                    <button
+                      onClick={() => void doCondaClean()}
+                      className="flex-1 rounded-xl bg-[var(--color-primary)] py-3 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-primary-dark)]"
+                    >
+                      我已了解，开始清理
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 高级 · conda 环境总览 · 清理完成弹窗 */}
+          <AnimatePresence>
+            {condaOpen && condaClean && condaPhase === "done" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-40 flex items-center justify-center bg-black/30 p-6"
+                onClick={() => setCondaPhase("ready")}
+              >
+                <motion.div
+                  initial={{ scale: 0.9, y: 14 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="w-full max-w-lg rounded-2xl bg-[var(--color-surface)] p-8 text-center shadow-[var(--shadow-card-hover)]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-[var(--color-primary-soft)]">
+                    <CheckCircle2 size={44} className="text-[var(--color-primary)]" />
+                  </div>
+                  <div className="mt-4 text-lg font-semibold">conda 包缓存清理完成</div>
+                  <div className="mt-3 text-xs text-[var(--color-text-secondary)]">本次释放</div>
+                  <div className="text-4xl font-bold text-[var(--color-primary-dark)]">
+                    {formatBytes(condaClean.freed)}
+                  </div>
+                  <div className="mt-2 text-sm text-[var(--color-text-secondary)]">
+                    pkgs 目录：{formatBytes(condaClean.pkgsBefore)} →{" "}
+                    <b className="text-[var(--color-text-main)]">{formatBytes(condaClean.pkgsAfter)}</b>
+                    （其余仍在被在用环境使用）
+                  </div>
+                  {stats && stats.totalRuns > 0 && (
+                    <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--color-warn-bg-strong)] px-4 py-1.5 text-xs text-[var(--color-warn-text-strong)]">
+                      <ShieldCheck size={13} />
+                      历史累计已释放 <b>{formatBytes(stats.totalFreed)}</b>
+                    </div>
+                  )}
+                  <button
+                    onClick={() => setCondaPhase("ready")}
+                    className="mt-6 w-full rounded-xl bg-[var(--color-primary)] py-3 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-primary-dark)]"
+                  >
+                    好的，收下了
+                  </button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 高级 · 软件残留与数据盘点 · 扫描中弹窗 */}
+          <AnimatePresence>
+            {resOpen && resPhase === "scanning" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 p-6"
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="w-full max-w-md rounded-2xl bg-[var(--color-surface)] p-7 text-center shadow-[var(--shadow-card-hover)]"
+                >
+                  <Loader2 size={26} className="mx-auto animate-spin text-[var(--color-primary)]" />
+                  <div className="mt-3 text-sm font-semibold">正在扫描工具残留与 AppData 目录</div>
+                  <div className="mt-1 text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                    只读统计每个目录的大小和最近写入时间；AppData 较大时可能要几十秒，请稍候……
+                    <br />
+                    已用时 {resScanElapsed} 秒
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 高级 · 软件残留与数据盘点 · 主弹窗（工具残留 / AppData 双 Tab） */}
+          <AnimatePresence>
+            {resOpen && toolScan && appInv && resPhase !== "idle" && resPhase !== "scanning" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-30 flex items-center justify-center bg-black/30 p-6"
+                onClick={closeResidueModal}
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="flex max-h-[88%] w-full max-w-[860px] flex-col overflow-hidden rounded-3xl bg-[var(--color-surface)] shadow-[var(--shadow-card-hover)]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  {/* 头部：图标 + 标题 + 一句话 + 重新扫描 / 关闭 */}
+                  <div className="flex items-start gap-3.5 px-7 pt-6 pb-4">
+                    <span className="flex h-[46px] w-[46px] shrink-0 items-center justify-center rounded-[14px] bg-[var(--color-primary-soft)] text-[var(--color-primary-dark)]">
+                      <Layers size={24} strokeWidth={1.8} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xl font-bold leading-[1.35] tracking-[.2px]">软件残留与数据盘点</div>
+                      <div className="mt-0.5 text-[13px] leading-relaxed text-[var(--color-text-secondary)]">
+                        不判断“已卸载”，只把看到的事实列出来 ——{" "}
+                        <b className="font-semibold text-[var(--color-text-main)]">
+                          大小、最近写入、归属、可能的后果
+                        </b>
+                        ；勾选后再二次确认清理。
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => void startResidueScan()}
+                      disabled={resModalBusy}
+                      title="重新扫描"
+                      className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)] disabled:opacity-50"
+                    >
+                      <RotateCcw size={17} />
+                    </button>
+                    <button
+                      onClick={closeResidueModal}
+                      disabled={resModalBusy}
+                      title="关闭"
+                      className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-bg)] hover:text-[var(--color-text-main)] disabled:opacity-50"
+                    >
+                      <X size={18} />
+                    </button>
+                  </div>
+
+                  {/* 双 Tab 切换 */}
+                  <div
+                    role="tablist"
+                    className="mx-7 inline-flex gap-1 self-start rounded-xl bg-[var(--color-bg)] p-1"
+                  >
+                    <button
+                      role="tab"
+                      aria-selected={resTab === "tool"}
+                      onClick={() => setResTab("tool")}
+                      className={[
+                        "inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-[7px] text-[12.5px] transition-colors",
+                        resTab === "tool"
+                          ? "bg-[var(--color-surface)] font-semibold text-[var(--color-text-main)] shadow-[var(--shadow-card)]"
+                          : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-main)]",
+                      ].join(" ")}
+                    >
+                      工具缓存与残留
+                      <span className="text-[11px] font-normal text-[var(--color-text-secondary)]">
+                        {toolScan.totalCount} 项 · {formatBytes(toolScan.totalSize)}
+                      </span>
+                    </button>
+                    <button
+                      role="tab"
+                      aria-selected={resTab === "appdata"}
+                      onClick={() => setResTab("appdata")}
+                      className={[
+                        "inline-flex items-center gap-1.5 rounded-[9px] px-3.5 py-[7px] text-[12.5px] transition-colors",
+                        resTab === "appdata"
+                          ? "bg-[var(--color-surface)] font-semibold text-[var(--color-text-main)] shadow-[var(--shadow-card)]"
+                          : "text-[var(--color-text-secondary)] hover:text-[var(--color-text-main)]",
+                      ].join(" ")}
+                    >
+                      AppData 目录盘点
+                      <span className="text-[11px] font-normal text-[var(--color-text-secondary)]">
+                        {appInv.totalCount} 个 · {formatBytes(appInv.totalSize)}
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="min-h-0 flex-1 overflow-y-auto px-7 pb-2.5 pt-1.5">
+                    {/* Tab A：工具缓存与残留 */}
+                    {resTab === "tool" &&
+                      (toolScan.items.length === 0 ? (
+                        <div className="mt-3 rounded-xl bg-[var(--color-bg)] px-4 py-8 text-center text-xs text-[var(--color-text-secondary)]">
+                          没有发现工具残留缓存。
+                        </div>
+                      ) : (
+                        (["cache", "data"] as const).map((grp) => {
+                          const list = toolScan.items.filter((it) => it.group === grp);
+                          if (list.length === 0) return null;
+                          const ids = list.map((it) => toolItemKey(it));
+                          const groupSize = list.reduce((s, it) => s + it.sizeBytes, 0);
+                          const allOn = ids.length > 0 && ids.every((id) => resChecked.has(id));
+                          return (
+                            <div key={grp} className="mt-3.5 first:mt-1">
+                              <div className="mb-2 flex flex-wrap items-center gap-2">
+                                <span className="text-[12.5px] font-bold">
+                                  {grp === "cache" ? "可再生缓存" : "任务 / 历史 / 应用数据"}
+                                </span>
+                                <span className="text-[11.5px] text-[var(--color-text-secondary)]">
+                                  {list.length} 项 · {formatBytes(groupSize)} ·{" "}
+                                  {grp === "cache"
+                                    ? "删了会按需重新下载"
+                                    : "删了会话就没了，默认不勾"}
+                                </span>
+                                <button
+                                  onClick={() => toggleResidueIds(ids)}
+                                  disabled={resModalBusy}
+                                  className="ml-auto rounded px-1 py-0.5 text-[11.5px] font-medium text-[var(--color-primary-dark)] underline underline-offset-2 transition-colors hover:text-[var(--color-primary)] disabled:opacity-50"
+                                >
+                                  {allOn ? "取消本组" : "全选本组"}
+                                </button>
+                              </div>
+                              {list.map((it) => {
+                                const id = toolItemKey(it);
+                                const on = resChecked.has(id);
+                                const open = resExpanded.has(id);
+                                const riskPill =
+                                  it.risk === "skills"
+                                    ? "含自写 skills 风险"
+                                    : it.risk === "profile"
+                                      ? "含登录态风险"
+                                      : grp === "data"
+                                        ? it.id === "data-opencode"
+                                          ? "删了历史任务就没了"
+                                          : it.id === "data-codex-home"
+                                            ? "删了历史会话就没了"
+                                            : it.risk === "history"
+                                              ? "含历史数据"
+                                              : "含历史/配置"
+                                        : "";
+                                return (
+                                  <div
+                                    key={id}
+                                    className={[
+                                      "mb-2.5 rounded-[14px] border-[1.5px] transition-colors",
+                                      on
+                                        ? "border-[var(--color-primary)]"
+                                        : "border-transparent bg-[var(--color-bg)] hover:shadow-[var(--shadow-card)]",
+                                    ].join(" ")}
+                                    style={
+                                      on
+                                        ? {
+                                            backgroundColor:
+                                              "color-mix(in srgb, var(--color-primary-soft) 42%, var(--color-surface))",
+                                          }
+                                        : undefined
+                                    }
+                                  >
+                                    <div className="flex items-center gap-3 py-2.5 pr-2.5 pl-3.5">
+                                      <TriCheckbox
+                                        checked={on}
+                                        indeterminate={false}
+                                        disabled={resModalBusy}
+                                        onChange={() => toggleResidueId(id)}
+                                        label={`选择 ${it.name}`}
+                                      />
+                                      <button
+                                        onClick={() => toggleResidueExpand(id)}
+                                        className="flex min-w-0 flex-1 flex-col text-left"
+                                      >
+                                        <span className="flex flex-wrap items-center gap-1.5">
+                                          <span className="text-sm font-bold">{it.name}</span>
+                                          <span className="rounded-full bg-[var(--color-primary-soft)] px-[7px] py-px text-[10.5px] font-semibold text-[var(--color-primary-dark)]">
+                                            {it.tool}
+                                          </span>
+                                          {riskPill && (
+                                            <span className="rounded-full bg-[var(--color-warn-bg-strong)] px-[7px] py-px text-[10.5px] font-semibold text-[var(--color-warn-text)]">
+                                              {riskPill}
+                                            </span>
+                                          )}
+                                        </span>
+                                        <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--color-text-secondary)]">
+                                          <code className="font-mono text-[11.5px]">{it.displayPath}</code>· 最近写入{" "}
+                                          {fmtDate(it.lastWrite)}
+                                        </span>
+                                      </button>
+                                      <span className="shrink-0 whitespace-nowrap text-[13.5px] font-bold tabular-nums">
+                                        {formatBytes(it.sizeBytes)}
+                                      </span>
+                                      <button
+                                        onClick={() => void openInExplorer(it.path, true)}
+                                        title="打开位置"
+                                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-line)]/50 hover:text-[var(--color-primary-dark)]"
+                                      >
+                                        <FolderOpen size={14} />
+                                      </button>
+                                      <button
+                                        onClick={() => toggleResidueExpand(id)}
+                                        title={open ? "收起详情" : "展开详情"}
+                                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-line)]/50 hover:text-[var(--color-text-main)]"
+                                      >
+                                        <ChevronDown
+                                          size={15}
+                                          className={[
+                                            "transition-transform",
+                                            open ? "rotate-180" : "",
+                                          ].join(" ")}
+                                        />
+                                      </button>
+                                    </div>
+                                    {open && (
+                                      <div className="px-3 pb-3 pl-[46px]">
+                                        <div className="rounded-xl border border-[var(--color-line)] bg-[var(--color-surface)] px-3.5 py-3">
+                                          <div className="text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                                            {it.description}
+                                          </div>
+                                          {it.warn && (
+                                            <div className="mt-2 rounded-[10px] bg-[var(--color-warn-bg-strong)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--color-warn-text)]">
+                                              {it.warn}
+                                            </div>
+                                          )}
+                                          <div className="mt-2.5">
+                                            <button
+                                              onClick={() => void openInExplorer(it.path, true)}
+                                              className="inline-flex items-center gap-1.5 rounded-[10px] border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-1.5 text-[11.5px] font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)]"
+                                            >
+                                              <FolderOpen size={13} />
+                                              打开位置看看
+                                            </button>
+                                          </div>
+                                        </div>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          );
+                        })
+                      ))}
+
+                    {/* Tab B：AppData 目录盘点 */}
+                    {resTab === "appdata" && (
+                      <>
+                        <div className="mt-3 mb-2 flex flex-wrap items-center gap-2">
+                          <input
+                            value={adSearch}
+                            onChange={(e) => setAdSearch(e.target.value)}
+                            placeholder="搜索软件、目录名或路径…"
+                            className="min-w-[180px] flex-1 rounded-[10px] border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-1.5 text-xs text-[var(--color-text-main)] outline-none placeholder:text-[var(--color-text-secondary)] focus:border-[var(--color-primary)]"
+                          />
+                          {(
+                            [
+                              ["all", `全部 ${appFilterCounts.all}`],
+                              ["residue", `未找到安装记录 ${appFilterCounts.residue}`],
+                              ["in_use", `在用软件 ${appFilterCounts.in_use}`],
+                              ["locked", `系统 / 聊天红线 ${appFilterCounts.locked}`],
+                            ] as const
+                          ).map(([key, label]) => (
+                            <button
+                              key={key}
+                              onClick={() => setAdFilter(key)}
+                              className={[
+                                "rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors",
+                                adFilter === key
+                                  ? "border-[var(--color-primary)] bg-[var(--color-primary)] text-white"
+                                  : "border-[var(--color-line)] bg-transparent text-[var(--color-text-secondary)] hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)]",
+                              ].join(" ")}
+                            >
+                              {label}
+                            </button>
+                          ))}
+                          <button
+                            onClick={() => toggleResidueIds(visibleSelectableAppIds)}
+                            disabled={resModalBusy || visibleSelectableAppIds.length === 0}
+                            className="ml-auto rounded-[10px] border border-[var(--color-line)] px-2.5 py-1 text-[11px] font-medium transition-colors hover:border-[var(--color-primary)] hover:text-[var(--color-primary-dark)] disabled:opacity-50"
+                          >
+                            {allVisibleAppSelected ? "取消全选" : "全选当前"}
+                          </button>
+                        </div>
+                        <div className="mb-2 mt-0.5 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                          <b className="font-semibold text-[var(--color-text-main)]">全部显示</b>
+                          、按软件分组（默认按占用从大到小）。「找到/未找到安装记录」只陈述扫描到的事实，不代表一定已卸载；系统与聊天数据（微信、QQ、钉钉…）不提供删除，请到软件内清理。
+                        </div>
+
+                        {visibleAppGroups.length === 0 ? (
+                          <div className="rounded-xl bg-[var(--color-bg)] px-4 py-8 text-center text-xs text-[var(--color-text-secondary)]">
+                            没有匹配的目录，换个关键词或筛选试试。
+                          </div>
+                        ) : (
+                          visibleAppGroups.map((g) => {
+                            const gOpen = resExpandedGroups.has(g.key);
+                            const selectable = g.dirs.filter((d) => d.category !== "locked");
+                            const groupIds = selectable.map((d) => appDirKey(d));
+                            const pickedCount = groupIds.filter((id) => resChecked.has(id)).length;
+                            const allPicked = groupIds.length > 0 && pickedCount === groupIds.length;
+                            const somePicked = pickedCount > 0 && pickedCount < groupIds.length;
+                            const noteText =
+                              g.category === "in_use"
+                                ? g.key === "jianyingpro"
+                                  ? "⚠ 剪映的数据目录很大，可能混着草稿/素材/缓存；草稿位置因版本而异，删前务必点开确认（草稿丢了找不回来）。"
+                                  : g.key === "jetbrains"
+                                    ? "⚠ 软件还在用：删了会重置 IDE 配置/索引；要清缓存建议用 IDE 自带的清理或只删 cache 子目录。"
+                                    : "⚠ 软件还在用：删了会重置登录状态与本地配置/缓存；拿不准先打开看看。"
+                                : g.category === "residue"
+                                  ? "未找到安装记录，不代表一定已卸载（可能是绿色版或跨系统留存）；拿不准先打开看看，或干脆别勾。"
+                                  : g.lockedReason === "chat"
+                                    ? "含聊天记录与个人文件。请到对应软件的「设置 → 存储空间」里清理；这里不提供删除。"
+                                    : "系统或厂商共用数据，删了会影响系统/Office/账户登录等；不提供删除。";
+                            const noteCls =
+                              g.category === "in_use"
+                                ? "border-transparent bg-[var(--color-warn-bg-strong)] text-[var(--color-warn-text)]"
+                                : "border-[var(--color-line)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]";
+                            return (
+                              <div
+                                key={g.key}
+                                className="mb-2.5 overflow-hidden rounded-[14px] border-[1.5px] border-transparent bg-[var(--color-bg)] transition-shadow hover:shadow-[var(--shadow-card)]"
+                              >
+                                <div className="flex items-center gap-2.5 py-2.5 pr-2.5 pl-3">
+                                  {g.category === "locked" ? (
+                                    <span
+                                      title="不提供删除"
+                                      className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--color-tag-bg)] text-[var(--color-text-secondary)]"
+                                    >
+                                      <Lock size={11} />
+                                    </span>
+                                  ) : (
+                                    <TriCheckbox
+                                      checked={allPicked}
+                                      indeterminate={somePicked}
+                                      disabled={resModalBusy}
+                                      onChange={() => toggleResidueIds(groupIds)}
+                                      label={`选择 ${g.software} 全部目录`}
+                                    />
+                                  )}
+                                  <button
+                                    onClick={() => toggleResidueGroupExpand(g.key)}
+                                    className="flex min-w-0 flex-1 flex-col text-left"
+                                  >
+                                    <span className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-sm font-bold">{g.software}</span>
+                                      {g.category === "locked" ? (
+                                        g.lockedReason === "chat" ? (
+                                          <span className="rounded-full bg-[var(--color-danger-bg-soft)] px-[7px] py-px text-[10.5px] font-semibold text-[var(--color-danger-text)]">
+                                            含聊天数据 · 不提供删除
+                                          </span>
+                                        ) : (
+                                          <span className="rounded-full bg-[var(--color-tag-bg)] px-[7px] py-px text-[10.5px] font-semibold text-[var(--color-tag-text)]">
+                                            系统 / 厂商共用 · 不提供删除
+                                          </span>
+                                        )
+                                      ) : g.category === "in_use" ? (
+                                        <span className="rounded-full bg-[var(--color-tag-cyan-bg)] px-[7px] py-px text-[10.5px] font-semibold text-[var(--color-tag-cyan-text)]">
+                                          在用软件 · 找到安装记录
+                                        </span>
+                                      ) : (
+                                        <span className="rounded-full bg-[var(--color-warn-bg-strong)] px-[7px] py-px text-[10.5px] font-semibold text-[var(--color-warn-text)]">
+                                          未找到安装记录
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="mt-px text-[11.5px] text-[var(--color-text-secondary)]">
+                                      {g.dirs.length} 个目录 · 例：{g.dirs[0].relPath}
+                                      {g.dirs.length > 1 ? " 等" : ""}
+                                    </span>
+                                  </button>
+                                  <span className="shrink-0 whitespace-nowrap text-[13px] font-bold tabular-nums">
+                                    {formatBytes(g.sizeBytes)}
+                                  </span>
+                                  <button
+                                    onClick={() => toggleResidueGroupExpand(g.key)}
+                                    title={gOpen ? "收起目录" : "展开目录"}
+                                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-line)]/50 hover:text-[var(--color-text-main)]"
+                                  >
+                                    <ChevronDown
+                                      size={15}
+                                      className={[
+                                        "transition-transform",
+                                        gOpen ? "rotate-180" : "",
+                                      ].join(" ")}
+                                    />
+                                  </button>
+                                </div>
+                                {gOpen && (
+                                  <div className="px-3 pb-2.5 pl-[42px]">
+                                    <div
+                                      className={[
+                                        "mb-2 rounded-[10px] border px-2.5 py-2 text-[11.5px] leading-relaxed",
+                                        noteCls,
+                                      ].join(" ")}
+                                    >
+                                      {noteText}
+                                    </div>
+                                    {g.dirs.map((d) => {
+                                      const id = appDirKey(d);
+                                      const locked = d.category === "locked";
+                                      const on = !locked && resChecked.has(id);
+                                      return (
+                                        <div
+                                          key={id}
+                                          className={[
+                                            "flex items-center gap-2.5 rounded-[10px] px-2.5 py-[7px] transition-colors",
+                                            on ? "" : "hover:bg-[var(--color-line)]/40",
+                                          ].join(" ")}
+                                          style={
+                                            on
+                                              ? {
+                                                  backgroundColor:
+                                                    "color-mix(in srgb, var(--color-primary-soft) 42%, var(--color-surface))",
+                                                }
+                                              : undefined
+                                          }
+                                        >
+                                          {locked ? (
+                                            <span
+                                              title="不提供删除"
+                                              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--color-tag-bg)] text-[var(--color-text-secondary)]"
+                                            >
+                                              <Lock size={11} />
+                                            </span>
+                                          ) : (
+                                            <TriCheckbox
+                                              checked={on}
+                                              indeterminate={false}
+                                              disabled={resModalBusy}
+                                              onChange={() => toggleResidueId(id)}
+                                              label={`选择 ${d.relPath}`}
+                                            />
+                                          )}
+                                          <span className="flex min-w-0 flex-1 flex-col gap-px">
+                                            <code className="break-all font-mono text-xs text-[var(--color-text-main)]">
+                                              {d.relPath}
+                                            </code>
+                                            <span className="text-[11px] text-[var(--color-text-secondary)]">
+                                              最近写入 {fmtDate(d.lastWrite)}
+                                            </span>
+                                          </span>
+                                          <span className="shrink-0 whitespace-nowrap text-xs font-semibold tabular-nums">
+                                            {formatBytes(d.sizeBytes)}
+                                          </span>
+                                          <button
+                                            onClick={() => void openInExplorer(d.path, true)}
+                                            title="打开位置"
+                                            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-line)]/50 hover:text-[var(--color-primary-dark)]"
+                                          >
+                                            <FolderOpen size={14} />
+                                          </button>
+                                        </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })
+                        )}
+                      </>
+                    )}
+
+                    {resPhase === "cleaning" && (
+                      <div className="mb-1 flex items-center gap-2 rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5 text-xs text-[var(--color-text-secondary)]">
+                        <Loader2 size={14} className="animate-spin text-[var(--color-primary)]" />
+                        正在清理所选的项目（永久删除，被占用会跳过）……已用时 {resCleanElapsed} 秒
+                      </div>
+                    )}
+                  </div>
+
+                  {resError && resPhase !== "cleaning" && (
+                    <div className="mx-7 mt-1 mb-2 rounded-xl bg-[var(--color-warn-bg-strong)] px-4 py-2.5 text-xs leading-relaxed text-[var(--color-warn-text)]">
+                      {resError}
+                    </div>
+                  )}
+
+                  {/* 底栏：已选汇总 + 信任说明 + 清理按钮 */}
+                  <div className="flex items-center gap-3.5 border-t border-[var(--color-line)] bg-[var(--color-surface)] px-7 pt-3 pb-4">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-baseline gap-1.5 text-[13px] text-[var(--color-text-secondary)]">
+                        {residueSelected.length > 0 ? (
+                          <>
+                            已选{" "}
+                            <b className="text-[14.5px] font-bold text-[var(--color-text-main)] tabular-nums">
+                              {residueSelected.length}
+                            </b>{" "}
+                            项 ·{" "}
+                            <b className="text-[14.5px] font-bold text-[var(--color-text-main)] tabular-nums">
+                              {formatBytes(residueSelectedSize)}
+                            </b>
+                            {!resModalBusy && (
+                              <button
+                                onClick={() => setResChecked(new Set())}
+                                className="ml-1 rounded px-1 py-0.5 text-[11.5px] font-medium text-[var(--color-primary-dark)] underline underline-offset-2 transition-colors hover:text-[var(--color-primary)]"
+                              >
+                                清空选择
+                              </button>
+                            )}
+                          </>
+                        ) : (
+                          "勾选你要清理的项（默认都不勾）"
+                        )}
+                      </div>
+                      <div className="mt-1 flex items-center gap-1.5 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                        <ShieldCheck size={13} className="shrink-0 text-[var(--color-primary)]" />
+                        只列事实，不判断“已卸载”；删除不进回收站，拿不准先点开目录看看。
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => setResPhase("confirm")}
+                      disabled={residueSelected.length === 0 || resModalBusy}
+                      className="inline-flex h-[42px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg-soft)] px-[18px] text-[13.5px] font-semibold text-[var(--color-danger-text)] transition-colors hover:bg-[var(--color-danger-bg)] disabled:cursor-not-allowed disabled:border-transparent disabled:bg-[var(--color-tag-bg)] disabled:text-[var(--color-text-secondary)] disabled:opacity-80"
+                    >
+                      清理所选…{residueSelected.length > 0 ? `（${residueSelected.length}）` : ""}
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 高级 · 软件残留与数据盘点 · 确认永久删除弹窗 */}
+          <AnimatePresence>
+            {resOpen && resPhase === "confirm" && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-40 flex items-center justify-center bg-black/30 p-6"
+                onClick={() => setResPhase("ready")}
+              >
+                <motion.div
+                  initial={{ scale: 0.94, y: 10 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="max-h-[88%] w-full max-w-[560px] overflow-y-auto rounded-2xl bg-[var(--color-surface)] p-7 shadow-[var(--shadow-card-hover)]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex items-center gap-3">
+                    <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--color-danger-bg-soft)] text-[var(--color-danger-text)]">
+                      <AlertTriangle size={22} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-lg font-semibold">
+                        确认永久删除所选的 {residueSelected.length} 项？
+                      </span>
+                      <span className="mt-0.5 block text-xs text-[var(--color-text-secondary)]">
+                        共{" "}
+                        <b className="text-[13px] text-[var(--color-danger-text)]">
+                          {formatBytes(residueSelectedSize)}
+                        </b>{" "}
+                        · 不进回收站，删了找不回来
+                      </span>
+                    </span>
+                  </div>
+
+                  <div className="mt-3.5 max-h-[150px] overflow-y-auto rounded-xl bg-[var(--color-bg)] px-3.5 py-2.5">
+                    {residueSelected.map((m) => (
+                      <div key={m.id} className="flex items-baseline gap-2.5 py-[3px] text-xs">
+                        <code className="min-w-0 flex-1 break-all font-mono text-[11.5px]">{m.label}</code>
+                        <span className="shrink-0 tabular-nums text-[var(--color-text-secondary)]">
+                          {formatBytes(m.sizeBytes)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="mt-3 space-y-2">
+                    {residueWarnCounts.data > 0 && (
+                      <div className="rounded-xl bg-[var(--color-danger-bg-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-danger-text)]">
+                        ⚠ 含 <b>任务 / 历史数据 {residueWarnCounts.data} 项</b> —— 删了原历史任务 / 会话就找不回来了。
+                      </div>
+                    )}
+                    {residueWarnCounts.skills > 0 && (
+                      <div className="rounded-xl bg-[var(--color-danger-bg-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-danger-text)]">
+                        ⚠ 含 <b>自写 skills 风险 {residueWarnCounts.skills} 项</b> —— 删前请确认里面没有你自己写的技能。
+                      </div>
+                    )}
+                    {residueWarnCounts.profile > 0 && (
+                      <div className="rounded-xl bg-[var(--color-danger-bg-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-danger-text)]">
+                        ⚠ 含 <b>登录态风险 {residueWarnCounts.profile} 项</b> —— 删了可能要重新登录。
+                      </div>
+                    )}
+                    {residueWarnCounts.inuse > 0 && (
+                      <div className="rounded-xl bg-[var(--color-danger-bg-soft)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-danger-text)]">
+                        ⚠ 含 <b>在用软件数据 {residueWarnCounts.inuse} 项</b> —— 删了会重置软件配置 / 登录状态。
+                      </div>
+                    )}
+                    {residueWarnCounts.cache > 0 && (
+                      <div className="rounded-[10px] bg-[var(--color-bg)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                        其中可再生缓存 {residueWarnCounts.cache} 项：删了下次用到时会按需重新下载。
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-3 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                    如果你不确定，先取消并点开目录看看；拿不准就别勾。删除后不会自动备份。
+                  </div>
+
+                  <div className="mt-[22px] flex gap-3">
+                    <button
+                      onClick={() => setResPhase("ready")}
+                      className="flex-1 rounded-xl border border-[var(--color-line)] py-3 text-sm font-medium transition-colors hover:bg-[var(--color-bg)]"
+                    >
+                      先不删（再想想）
+                    </button>
+                    <button
+                      onClick={() => void doResidueClean()}
+                      className="flex-1 rounded-xl bg-[var(--color-danger)] py-3 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-danger-dark)]"
+                    >
+                      我已确认，永久删除
+                    </button>
+                  </div>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* 高级 · 软件残留与数据盘点 · 清理完成弹窗 */}
+          <AnimatePresence>
+            {resOpen && resPhase === "done" && resClean && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0 z-40 flex items-center justify-center bg-black/30 p-6"
+                onClick={() => void finishResidueDone()}
+              >
+                <motion.div
+                  initial={{ scale: 0.9, y: 14 }}
+                  animate={{ scale: 1, y: 0 }}
+                  exit={{ scale: 0.94, y: 10 }}
+                  className="w-full max-w-lg rounded-2xl bg-[var(--color-surface)] p-8 text-center shadow-[var(--shadow-card-hover)]"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="mx-auto flex h-20 w-20 items-center justify-center rounded-3xl bg-[var(--color-primary-soft)]">
+                    <CheckCircle2 size={44} className="text-[var(--color-primary)]" />
+                  </div>
+                  <div className="mt-4 text-lg font-semibold">已清理所选的项目</div>
+                  <div className="mt-3 text-xs text-[var(--color-text-secondary)]">本次释放</div>
+                  <div className="text-4xl font-bold text-[var(--color-primary-dark)]">
+                    {formatBytes(resClean.freed)}
+                  </div>
+                  <div className="mt-2 text-sm text-[var(--color-text-secondary)]">
+                    删除 {resClean.removed} 项 · 跳过 {resClean.skipped} 个被占用的目录
+                  </div>
+                  {resClean.removed === 0 && resClean.freed === 0 && (
+                    <div className="mt-4 rounded-xl bg-[var(--color-bg)] px-4 py-3 text-left text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                      没有删除任何项（可能文件正被占用或已不存在），没有可释放的空间。
+                    </div>
+                  )}
+                  {resClean.errors.length > 0 && (
+                    <div className="mt-4 rounded-xl bg-[var(--color-warn-bg-strong)] px-4 py-3 text-left text-xs leading-relaxed text-[var(--color-warn-text)]">
+                      {resClean.errors.join("；")}
+                    </div>
+                  )}
+                  {stats && stats.totalRuns > 0 && (
+                    <div className="mt-4 inline-flex items-center gap-1.5 rounded-full bg-[var(--color-warn-bg-strong)] px-4 py-1.5 text-xs text-[var(--color-warn-text-strong)]">
+                      <ShieldCheck size={13} />
+                      历史累计已释放 <b>{formatBytes(stats.totalFreed)}</b>
+                    </div>
+                  )}
+                  <button
+                    onClick={() => void finishResidueDone()}
+                    className="mt-6 w-full rounded-xl bg-[var(--color-primary)] py-3 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-primary-dark)]"
+                  >
+                    好的，收下了
+                  </button>
+                </motion.div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
         </>
       )}
     </div>
@@ -2694,5 +4739,67 @@ function ItemCard({
         )}
       </AnimatePresence>
     </div>
+  );
+}
+
+/** 三态复选框（全选 / 半选 indeterminate / 未选）——外观沿用项目自绘复选框，支持半选取 */
+function TriCheckbox({
+  checked,
+  indeterminate,
+  disabled,
+  onChange,
+  label,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  disabled?: boolean;
+  onChange: () => void;
+  label: string;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+  return (
+    <label className="relative block h-5 w-5 shrink-0 cursor-pointer">
+      <input
+        ref={ref}
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={onChange}
+        aria-label={label}
+        className="peer absolute inset-0 z-10 m-0 h-full w-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
+      />
+      <span
+        className="pointer-events-none flex h-5 w-5 items-center justify-center rounded-md border-[1.5px] transition-colors peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--color-primary)]"
+        style={{
+          borderColor:
+            checked || indeterminate
+              ? "var(--color-primary)"
+              : "color-mix(in srgb, var(--color-text-secondary) 40%, transparent)",
+          backgroundColor: checked || indeterminate ? "var(--color-primary)" : "var(--color-surface)",
+        }}
+      >
+        {indeterminate ? (
+          <span className="block h-[2.5px] w-[9px] rounded-[2px] bg-white" />
+        ) : (
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            className={["text-white transition-all", checked ? "scale-100 opacity-100" : "scale-75 opacity-0"].join(" ")}
+            aria-hidden="true"
+          >
+            <path d="M5 12.5l4.5 4.5L19 7.5" />
+          </svg>
+        )}
+      </span>
+    </label>
   );
 }

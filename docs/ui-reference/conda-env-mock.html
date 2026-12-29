@@ -1,0 +1,619 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>conda 环境总览 · 高级功能设计稿</title>
+<style>
+  /* ============ 设计令牌（与 disk-butler tokens.css 一致） ============ */
+  :root{
+    --color-bg:#f7f9fb; --color-surface:#ffffff;
+    --color-primary:#14b8a6; --color-primary-dark:#0d9488; --color-primary-soft:#ccfbf1;
+    --color-text-main:#1e293b; --color-text-secondary:#64748b; --color-line:#e2e8f0;
+    --color-good-bg:#d1fae5; --color-good-text:#065f46;
+    --color-warn-bg:#fffbeb; --color-warn-bg-strong:#fef3c7; --color-warn-border:#fde68a;
+    --color-warn-icon:#d97706; --color-warn-gradient:#fbbf24; --color-warn-text:#92400e;
+    --color-warn-text-strong:#b45309;
+    --color-tag-bg:#f1f5f9; --color-tag-text:#475569;
+    --shadow-card:0 1px 3px rgb(15 23 42/.06),0 8px 24px rgb(15 23 42/.04);
+    --shadow-card-hover:0 2px 6px rgb(15 23 42/.08),0 12px 32px rgb(15 23 42/.08);
+    --font-sans:system-ui,"Microsoft YaHei UI","MiSans",sans-serif;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --color-bg:#0f172a; --color-surface:#1e293b;
+      --color-primary:#2dd4bf; --color-primary-dark:#14b8a6; --color-primary-soft:#134e4a;
+      --color-text-main:#e2e8f0; --color-text-secondary:#94a3b8; --color-line:#334155;
+      --color-good-bg:#064e3b; --color-good-text:#6ee7b7;
+      --color-warn-bg:#451a03; --color-warn-bg-strong:#78350f; --color-warn-border:#b45309;
+      --color-warn-icon:#fbbf24; --color-warn-gradient:#f59e0b; --color-warn-text:#fde68a;
+      --color-warn-text-strong:#fcd34d;
+      --color-tag-bg:#334155; --color-tag-text:#cbd5e1;
+      --shadow-card:0 1px 3px rgb(0 0 0/.4),0 8px 24px rgb(0 0 0/.3);
+      --shadow-card-hover:0 2px 6px rgb(0 0 0/.5),0 12px 32px rgb(0 0 0/.4);
+    }
+  }
+  :root[data-theme="dark"]{
+    --color-bg:#0f172a; --color-surface:#1e293b;
+    --color-primary:#2dd4bf; --color-primary-dark:#14b8a6; --color-primary-soft:#134e4a;
+    --color-text-main:#e2e8f0; --color-text-secondary:#94a3b8; --color-line:#334155;
+    --color-good-bg:#064e3b; --color-good-text:#6ee7b7;
+    --color-warn-bg:#451a03; --color-warn-bg-strong:#78350f; --color-warn-border:#b45309;
+    --color-warn-icon:#fbbf24; --color-warn-gradient:#f59e0b; --color-warn-text:#fde68a;
+    --color-warn-text-strong:#fcd34d;
+    --color-tag-bg:#334155; --color-tag-text:#cbd5e1;
+    --shadow-card:0 1px 3px rgb(0 0 0/.4),0 8px 24px rgb(0 0 0/.3);
+    --shadow-card-hover:0 2px 6px rgb(0 0 0/.5),0 12px 32px rgb(0 0 0/.4);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{font-family:var(--font-sans);font-size:14px;line-height:1.5;color:var(--color-text-main);background:var(--color-bg);-webkit-font-smoothing:antialiased}
+  button{font-family:inherit;cursor:pointer}
+  code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:11.5px;background:var(--color-bg);border-radius:4px;padding:1px 4px}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:var(--color-line);border-radius:999px}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  /* 设计稿工具条 */
+  .mockbar{
+    position:fixed; top:10px; left:50%; transform:translateX(-50%); z-index:60;
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:6px;
+    max-width:96vw; padding:6px 10px; border-radius:14px; font-size:12px; color:var(--color-text-secondary);
+    background:color-mix(in srgb, var(--color-surface) 92%, transparent); box-shadow:var(--shadow-card); backdrop-filter:blur(6px);
+  }
+  .mockbar b{color:var(--color-text-main)}
+  .mockbar .sep{width:1px;height:14px;background:var(--color-line);margin:0 2px}
+  .mockbar button{border:1px solid var(--color-line);background:transparent;color:var(--color-text-secondary);font-size:11px;padding:3px 9px;border-radius:999px}
+  .mockbar button:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+  .mockbar button.on{background:var(--color-primary);border-color:var(--color-primary);color:#fff}
+
+  .stage{min-height:100vh; display:flex; align-items:center; justify-content:center; padding:96px 20px 40px; background:var(--color-bg)}
+  .page{width:min(860px,100%)}
+
+  /* ============ 入口卡片 ============ */
+  .sec-head{display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px}
+  .sec-head .t{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600}
+  .sec-head .h{font-size:12px;color:var(--color-text-secondary)}
+  .adv-card{background:var(--color-surface); border-radius:16px; padding:16px; box-shadow:var(--shadow-card)}
+  .adv-title-row{display:flex; flex-wrap:wrap; align-items:center; gap:8px}
+  .adv-name{font-size:14px;font-weight:600}
+  .badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:600}
+  .badge-good{background:var(--color-good-bg);color:var(--color-good-text)}
+  .badge-neutral{background:var(--color-tag-bg);color:var(--color-tag-text)}
+  .badge-soft{background:var(--color-primary-soft);color:var(--color-primary-dark)}
+  .desc{margin-top:4px;font-size:12px;line-height:1.7;color:var(--color-text-secondary)}
+  .impact{margin-top:2px;font-size:12px;line-height:1.7}
+  .impact .lbl{color:var(--color-text-secondary)}
+  .check-btn{
+    margin-top:12px; border:1px solid var(--color-line); background:transparent; color:var(--color-text-main);
+    border-radius:12px; padding:8px 16px; font-size:12px; font-weight:500; transition:.15s;
+  }
+  .check-btn:hover{border-color:var(--color-primary); color:var(--color-primary-dark)}
+  .summary-box{margin-top:12px; border-radius:12px; background:var(--color-bg); padding:10px 14px; font-size:12px; color:var(--color-text-secondary); line-height:1.6}
+  .summary-box b{color:var(--color-text-main)}
+
+  /* 状态显隐 */
+  .s{display:none !important}
+  body[data-state="card"] .s-card{display:block !important}
+  body[data-state="noconda"] .s-noconda{display:block !important}
+  body[data-state="ready"] .overlay.s-main, body[data-state="confirm"] .overlay.s-main,
+  body[data-state="cleaning"] .overlay.s-main, body[data-state="done"] .overlay.s-main{display:flex !important}
+  body[data-state="confirm"] .overlay.s-confirm{display:flex !important}
+  body[data-state="done"] .overlay.s-done{display:flex !important}
+  /* 卡片在弹窗打开时仍在背后（变暗），用来展示上下文 */
+  .card-dimmer{display:none}
+  .overlay{display:none; position:fixed; inset:0; z-index:40; align-items:center; justify-content:center; padding:24px; background:rgba(15,23,42,.3); animation:bg-in .2s ease-out}
+  :root[data-theme="dark"] .overlay{background:rgba(0,0,0,.55)}
+  .overlay.s-confirm.s-confirm.s-confirm{z-index:50}
+  .overlay.s-done.s-done{z-index:50}
+  @keyframes bg-in{from{opacity:0}to{opacity:1}}
+
+  /* ============ 主弹窗：conda 环境总览（宽弹窗 max-w-860） ============ */
+  .modal{
+    width:min(860px,100%); max-height:calc(100vh - 120px); display:flex; flex-direction:column; overflow:hidden;
+    background:var(--color-surface); border-radius:24px; box-shadow:var(--shadow-card-hover);
+    animation:modal-in .28s cubic-bezier(.16,1,.3,1);
+  }
+  .modal.narrow{width:min(560px,100%); max-height:none; display:block; padding:28px}
+  .modal.center{width:min(512px,100%); max-height:none; display:block; padding:32px 32px 28px; text-align:center}
+  @keyframes modal-in{from{opacity:0;transform:scale(.94) translateY(10px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){.modal,.overlay{animation:none}}
+
+  .head{display:flex; align-items:flex-start; gap:14px; padding:24px 28px 16px}
+  .head-ico{width:46px;height:46px;flex:none;border-radius:14px;background:var(--color-primary-soft);color:var(--color-primary-dark);display:flex;align-items:center;justify-content:center}
+  .head-title{font-size:20px;font-weight:700;line-height:1.35;letter-spacing:.2px}
+  .head-sub{margin-top:3px;font-size:13px;color:var(--color-text-secondary);line-height:1.6}
+  .head-sub b{color:var(--color-text-main);font-weight:600}
+  .icon-btn{width:34px;height:34px;flex:none;border:none;border-radius:10px;background:transparent;color:var(--color-text-secondary);display:flex;align-items:center;justify-content:center;transition:.15s}
+  .icon-btn:hover{background:var(--color-bg);color:var(--color-text-main)}
+
+  /* 总览区：数字 + 占用对比条 */
+  .overview{margin:0 28px; padding:16px 20px 14px; border-radius:16px; background:var(--color-bg); display:flex; gap:24px; align-items:stretch}
+  .stats{display:flex;flex-direction:column;justify-content:center;gap:8px;min-width:190px}
+  .stat-num{font-size:24px;font-weight:700;line-height:1.15;letter-spacing:-.2px}
+  .stat-lbl{font-size:12px;color:var(--color-text-secondary);margin-top:1px;line-height:1.5}
+  .stat-inline{display:flex;align-items:baseline;gap:8px;margin-top:2px}
+  .stat-inline .n{font-size:15px;font-weight:700}
+  .stat-inline .l{font-size:11.5px;color:var(--color-text-secondary);margin-left:3px}
+  .stat-inline .dot{color:var(--color-line)}
+  .chart-wrap{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center}
+  .chart-cap{display:flex;align-items:baseline;justify-content:space-between;font-size:11.5px;color:var(--color-text-secondary);margin-bottom:6px}
+  .chart-cap b{font-size:12px;color:var(--color-text-main);font-weight:600}
+  .hbars{display:flex;flex-direction:column;gap:8px}
+  .hbar{display:grid;grid-template-columns:132px 1fr 64px;align-items:center;gap:10px;font-size:12px}
+  .hbar .name{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--color-text-main)}
+  .hbar .track{height:8px;border-radius:999px;background:var(--color-line);overflow:hidden}
+  .hbar .fill{display:block;height:100%;border-radius:999px;background:var(--color-primary)}
+  .hbar.pkgs .fill{background:var(--color-warn-gradient)}
+  .hbar .val{text-align:right;font-weight:700;font-variant-numeric:tabular-nums;color:var(--color-text-main)}
+  .hbar .tag{font-size:10px;color:var(--color-text-secondary);margin-left:5px}
+
+  .section-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:16px 28px 8px}
+  .section-bar .t{font-size:13px;font-weight:600;flex:none}
+  .section-bar .h{font-size:11.5px;color:var(--color-text-secondary)}
+  .body{flex:1;min-height:0;overflow-y:auto;padding:0 28px 6px}
+
+  /* 环境 / 缓存卡片（同 PPT 按天卡片语言） */
+  .env-card{border-radius:14px;border:1.5px solid transparent;background:var(--color-bg);margin-bottom:10px;transition:.15s}
+  .env-card:hover{box-shadow:var(--shadow-card)}
+  .env-head{display:flex;align-items:center;gap:12px;padding:11px 12px 11px 14px;cursor:pointer;width:100%;border:none;background:transparent;text-align:left;color:inherit}
+  .env-ico{width:34px;height:34px;flex:none;border-radius:10px;background:var(--color-primary-soft);color:var(--color-primary-dark);display:flex;align-items:center;justify-content:center}
+  .env-ico.pkgs{background:var(--color-warn-bg-strong);color:var(--color-warn-icon)}
+  .env-main{flex:1;min-width:0}
+  .env-line1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .env-name{font-size:15px;font-weight:700;letter-spacing:.2px}
+  .pill-sm{display:inline-flex;align-items:center;border-radius:999px;padding:1px 7px;font-size:10.5px;font-weight:600}
+  .pill-base{background:var(--color-tag-bg);color:var(--color-tag-text)}
+  .pill-py{background:var(--color-primary-soft);color:var(--color-primary-dark)}
+  .pill-warn{background:var(--color-warn-bg-strong);color:var(--color-warn-text)}
+  .pill-ok{background:var(--color-good-bg);color:var(--color-good-text)}
+  .env-meta{font-size:12.5px;color:var(--color-text-secondary)}
+  .env-meta b{color:var(--color-text-main);font-weight:700;font-variant-numeric:tabular-nums}
+  .env-sub{margin-top:2px;font-size:11.5px;color:var(--color-text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .env-sub code{background:transparent;padding:0;font-size:11.5px;color:var(--color-text-secondary)}
+  .env-right{display:flex;align-items:center;gap:10px;flex:none}
+  .sizebar{width:110px;height:6px;border-radius:999px;background:var(--color-line);overflow:hidden}
+  .sizebar i{display:block;height:100%;border-radius:999px;background:var(--color-primary)}
+  .env-card.pkgs-card .sizebar i{background:var(--color-warn-gradient)}
+  .chev{width:28px;height:28px;flex:none;border:none;border-radius:8px;background:transparent;color:var(--color-text-secondary);display:flex;align-items:center;justify-content:center;transition:.2s}
+  .env-card.open .chev{transform:rotate(180deg)}
+  .env-detail{display:none;padding:0 12px 12px 60px}
+  .env-card.open .env-detail{display:block;animation:detail-in .2s ease-out}
+  @keyframes detail-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+  .detail-box{border-radius:12px;background:var(--color-surface);border:1px solid var(--color-line);padding:12px 14px}
+  .fact-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px 20px}
+  .fact .k{font-size:11px;color:var(--color-text-secondary)}
+  .fact .v{font-size:12.5px;font-weight:600;color:var(--color-text-main);word-break:break-all;margin-top:1px}
+  .fact .v.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:11.5px;font-weight:500}
+  .detail-note{margin-top:8px;padding-top:8px;border-top:1px solid var(--color-line);font-size:11.5px;line-height:1.7;color:var(--color-text-secondary)}
+  .detail-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  .btn-outline{border:1px solid var(--color-line);background:var(--color-surface);color:var(--color-text-main);border-radius:10px;padding:6px 12px;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px;transition:.15s}
+  .btn-outline:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+  .btn-outline svg{flex:none}
+  .btn-soft{border:1px solid var(--color-line);background:transparent;color:var(--color-text-secondary);border-radius:10px;padding:6px 12px;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px}
+  .btn-soft:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+
+  /* pkgs 特殊行 */
+  .pkgs-header-summary{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;color:var(--color-text-secondary)}
+  .pkgs-header-summary b{color:var(--color-text-main)}
+  .pkgs-clean-row{display:flex;align-items:center;gap:12px;margin-top:10px;border-radius:12px;background:var(--color-primary-soft);padding:10px 14px}
+  .pkgs-clean-row .l{flex:1;min-width:0;font-size:12px;line-height:1.55;color:var(--color-text-secondary)}
+  .pkgs-clean-row .l b{color:var(--color-primary-dark);font-size:16px;font-weight:700;font-variant-numeric:tabular-nums}
+  .btn-primary{
+    border:none;border-radius:12px;background:var(--color-primary);color:#fff;padding:9px 16px;
+    font-size:13px;font-weight:600;transition:.15s;white-space:nowrap;
+  }
+  .btn-primary:hover{background:var(--color-primary-dark)}
+  .btn-primary:disabled{background:var(--color-tag-bg);color:var(--color-text-secondary);cursor:not-allowed}
+  .pkgs-breakdown{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+  .pkgs-breakdown .b{border-radius:10px;background:var(--color-bg);padding:8px 10px}
+  .pkgs-breakdown .b .k{font-size:10.5px;color:var(--color-text-secondary)}
+  .pkgs-breakdown .b .v{font-size:12.5px;font-weight:700;margin-top:1px;font-variant-numeric:tabular-nums}
+  .pkgs-breakdown .b .v small{font-weight:500;font-size:10.5px;color:var(--color-text-secondary);margin-left:3px}
+
+  /* 底部信任条 */
+  .foot{display:flex;align-items:center;gap:12px;padding:12px 28px 16px;border-top:1px solid var(--color-line);background:var(--color-surface)}
+  .trust{flex:1;min-width:0;display:flex;align-items:center;gap:6px;font-size:12px;color:var(--color-text-secondary);line-height:1.5}
+  .trust svg{flex:none;color:var(--color-primary)}
+
+  /* 清理中行内提示 */
+  .cleaning-box{display:flex;align-items:center;gap:8px;margin-top:10px;border-radius:12px;background:var(--color-bg);padding:10px 14px;font-size:12px;color:var(--color-text-secondary)}
+  .spinner{width:15px;height:15px;border:2px solid var(--color-line);border-top-color:var(--color-primary);border-radius:50%;animation:spin .8s linear infinite;flex:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
+
+  /* 未检测到 conda */
+  .empty-box{margin-top:12px;border-radius:12px;background:var(--color-warn-bg);border:1px solid var(--color-warn-border);padding:12px 14px;font-size:12px;line-height:1.7;color:var(--color-warn-text)}
+  .empty-box b{color:var(--color-warn-text-strong)}
+  .empty-box .small{display:block;margin-top:2px;font-size:11.5px;opacity:.9}
+
+  /* ============ 确认 / 完成 弹窗 ============ */
+  .cf-head{display:flex;align-items:center;gap:12px}
+  .cf-ico{width:44px;height:44px;flex:none;border-radius:12px;background:var(--color-primary-soft);color:var(--color-primary-dark);display:flex;align-items:center;justify-content:center}
+  .cf-title{font-size:18px;font-weight:600;line-height:1.4}
+  .cf-sub{margin-top:2px;font-size:12px;color:var(--color-text-secondary)}
+  .cf-sub b{color:var(--color-primary-dark)}
+  .cf-note{margin-top:10px;border-radius:10px;background:var(--color-bg);padding:8px 12px;font-size:11.5px;line-height:1.6;color:var(--color-text-secondary)}
+  .step{display:flex;align-items:flex-start;gap:14px;border-radius:12px;background:var(--color-bg);padding:12px 16px;margin-top:12px}
+  .step:first-of-type{margin-top:18px}
+  .num{width:28px;height:28px;flex:none;border-radius:50%;background:var(--color-primary);color:#fff;font-size:14px;font-weight:700;display:flex;align-items:center;justify-content:center}
+  .num.ok{background:var(--color-good-text)}
+  .step .st{font-size:14px;font-weight:600;line-height:1.45}
+  .step .sp{margin-top:2px;font-size:12px;color:var(--color-text-secondary);line-height:1.6}
+  .m-actions{display:flex;gap:12px;margin-top:22px}
+  .btn-ghost{flex:1;border:1px solid var(--color-line);background:transparent;color:var(--color-text-main);border-radius:12px;padding:12px 0;font-size:14px;font-weight:500}
+  .btn-ghost:hover{background:var(--color-bg)}
+  .m-actions .btn-primary{flex:1;width:auto;padding:12px 0;font-size:14px}
+  .done-ico{width:80px;height:80px;border-radius:24px;background:var(--color-primary-soft);color:var(--color-primary);display:flex;align-items:center;justify-content:center;margin:0 auto}
+  .done-title{margin-top:16px;font-size:18px;font-weight:600}
+  .done-sub{margin-top:12px;font-size:12px;color:var(--color-text-secondary)}
+  .done-big{font-size:36px;font-weight:700;color:var(--color-primary-dark);line-height:1.3;font-variant-numeric:tabular-nums}
+  .done-note{margin-top:8px;font-size:13px;color:var(--color-text-secondary)}
+  .pill{margin-top:16px;display:inline-flex;align-items:center;gap:6px;border-radius:999px;background:var(--color-warn-bg-strong);color:var(--color-warn-text-strong);padding:6px 16px;font-size:12px}
+  .done-btn{margin-top:24px;width:100%;border:none;border-radius:12px;background:var(--color-primary);color:#fff;padding:12px 0;font-size:14px;font-weight:600}
+  .done-btn:hover{background:var(--color-primary-dark)}
+
+  .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(8px);background:var(--color-text-main);color:var(--color-surface);font-size:12.5px;padding:9px 16px;border-radius:999px;box-shadow:var(--shadow-card-hover);opacity:0;pointer-events:none;transition:.2s;z-index:70}
+  .toast.show{opacity:1;transform:translateX(-50%)}
+
+  @media (max-width:720px){
+    .overview{flex-direction:column;gap:12px}
+    .head,.section-bar,.body,.foot{padding-left:20px;padding-right:20px}
+    .overview{margin:0 20px}
+    .fact-grid{grid-template-columns:1fr}
+    .pkgs-breakdown{grid-template-columns:repeat(2,1fr)}
+    .hbar{grid-template-columns:110px 1fr 58px}
+  }
+</style>
+</head>
+<body data-state="ready">
+<div class="mockbar">
+  <b>设计稿</b> · conda 环境总览（高级功能）
+  <span class="sep"></span>
+  <button data-st="card">卡片首态</button>
+  <button data-st="ready" class="on">环境总览弹窗</button>
+  <button data-st="confirm">确认清理弹窗</button>
+  <button data-st="cleaning">清理中</button>
+  <button data-st="done">完成弹窗</button>
+  <button data-st="noconda">未检测到 conda</button>
+  <span class="sep"></span>
+  <button id="btn-theme">深色</button>
+</div>
+
+<div class="stage">
+  <div class="page">
+    <div class="sec-head">
+      <span class="t">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>
+        高级 · conda 环境总览
+      </span>
+      <span class="h">看清本机的 conda 环境和包缓存；清理只走官方命令</span>
+    </div>
+
+    <div class="adv-card">
+      <div class="adv-title-row">
+        <span class="adv-name">查看本机 conda 环境与包缓存（miniconda / anaconda）</span>
+        <span class="badge badge-good">无需管理员</span>
+        <span class="badge badge-neutral">只看不删</span>
+      </div>
+      <div class="desc">
+        不用打开庞大的 Anaconda Navigator：一页看清 conda 装在哪、有哪些 Python 环境，以及每个环境的大小、Python 版本、包数量和最近改动时间，方便你判断哪些还用得上。<code>pkgs</code> 包缓存与环境硬链接共享、不能手删，清理只交给 conda 官方命令。
+      </div>
+      <div class="impact">
+        <span class="lbl">查看会怎样：</span>全程只读，不改任何东西。清理只清未使用的压缩包 / 包缓存，不碰在用环境；以后装包时会按需重新下载。
+      </div>
+
+      <div class="s s-card">
+        <div class="summary-box">
+          最近一次扫描：<b>2 个环境</b>（base + iTransformer-main）· 环境本体合计 <b>1.8 GB</b> · 包缓存 <b>868 MB</b>
+        </div>
+        <button class="check-btn" type="button">打开环境总览（查看 / 清理包缓存）</button>
+      </div>
+
+      <div class="s s-noconda">
+        <div class="empty-box">
+          <b>未检测到 conda</b>：在常见位置（用户目录与 ProgramData 下的 miniconda3、anaconda3）都没找到 conda.exe。
+          <span class="small">如果装过 Anaconda / Miniconda 但装在别处，可以先手动打开终端确认 conda 的位置；本功能只认这几个默认位置。</span>
+        </div>
+        <button class="check-btn" type="button">重新检查</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============ 主弹窗：conda 环境总览 ============ -->
+<div class="overlay s s-main">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <div class="head">
+      <span class="head-ico" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l6-5-6-5"/><path d="M12 19h8"/></svg>
+      </span>
+      <div style="flex:1;min-width:0">
+        <div class="head-title" id="dlg-title">conda 环境总览</div>
+        <div class="head-sub">
+          本机的 conda 装在哪、有哪些 Python 环境、每个环境多大，都在这一页——<b>不用打开庞大的 Anaconda Navigator</b>。
+        </div>
+      </div>
+      <button class="icon-btn" title="重新扫描" aria-label="重新扫描">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.3L3 16"/><path d="M3 21v-5h5"/></svg>
+      </button>
+      <button class="icon-btn" title="关闭" aria-label="关闭">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <!-- 总览：数字 + 占用对比条 -->
+    <div class="overview">
+      <div class="stats">
+        <div>
+          <div class="stat-num">1.8 GB</div>
+          <div class="stat-lbl">环境本体合计（不含包缓存）</div>
+        </div>
+        <div class="stat-inline">
+          <div><span class="n">2</span><span class="l">个环境</span></div>
+          <span class="dot">·</span>
+          <div><span class="n">26.5.3</span><span class="l">conda 版本</span></div>
+        </div>
+        <div class="stat-lbl" style="word-break:break-all">conda 位置：C:\Users\user\miniconda3\Scripts\conda.exe</div>
+      </div>
+      <div class="chart-wrap">
+        <div class="chart-cap">
+          <b>各目录占用对比</b>
+          <span>条形越长占用越大</span>
+        </div>
+        <div class="hbars">
+          <div class="hbar">
+            <span class="name">base <span class="tag">基础环境</span></span>
+            <span class="track"><i class="fill" style="width:31%"></i></span>
+            <span class="val">439 MB</span>
+          </div>
+          <div class="hbar">
+            <span class="name">iTransformer-main</span>
+            <span class="track"><i class="fill" style="width:100%"></i></span>
+            <span class="val">1.4 GB</span>
+          </div>
+          <div class="hbar pkgs">
+            <span class="name">pkgs <span class="tag">共享缓存</span></span>
+            <span class="track"><i class="fill" style="width:61%"></i></span>
+            <span class="val">868 MB</span>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 环境列表 -->
+    <div class="section-bar">
+      <span class="t">环境列表（2 个）</span>
+      <span class="h">点开看详情 · base 是 conda 自带的基础环境，一般别动</span>
+    </div>
+    <div class="body">
+      <!-- base -->
+      <div class="env-card">
+        <button class="env-head" type="button" data-toggle>
+          <span class="env-ico">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
+          </span>
+          <span class="env-main">
+            <span class="env-line1">
+              <span class="env-name">base</span>
+              <span class="pill-sm pill-base">基础环境</span>
+              <span class="pill-sm pill-py">Python 3.12.13</span>
+              <span class="env-meta"><b>131</b> 个包 · <b>439 MB</b></span>
+            </span>
+            <span class="env-sub">最近改动 2026-07-08 · <code>C:\Users\user\miniconda3</code></span>
+          </span>
+          <span class="env-right">
+            <span class="sizebar" aria-hidden="true"><i style="width:31%"></i></span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </span>
+        </button>
+        <div class="env-detail">
+          <div class="detail-box">
+            <div class="fact-grid">
+              <div class="fact"><div class="k">Python 版本</div><div class="v">3.12.13</div></div>
+              <div class="fact"><div class="k">已安装包</div><div class="v">131 个</div></div>
+              <div class="fact"><div class="k">最近改动</div><div class="v">2026-07-08 19:56</div></div>
+              <div class="fact"><div class="k">占用空间</div><div class="v">439 MB（不含包缓存）</div></div>
+              <div class="fact" style="grid-column:1/-1"><div class="k">目录</div><div class="v mono">C:\Users\user\miniconda3</div></div>
+            </div>
+            <div class="detail-note">conda 自带的基础环境，conda 本身也装在这里。一般不建议删除；只有确实不用 conda 了才考虑卸载整个 miniconda。</div>
+            <div class="detail-actions">
+              <button class="btn-outline" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>打开目录</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- iTransformer-main（默认展开示意） -->
+      <div class="env-card open">
+        <button class="env-head" type="button" data-toggle>
+          <span class="env-ico">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>
+          </span>
+          <span class="env-main">
+            <span class="env-line1">
+              <span class="env-name">iTransformer-main</span>
+              <span class="pill-sm pill-base">命名环境</span>
+              <span class="pill-sm pill-py">Python 3.9.25</span>
+              <span class="env-meta"><b>20</b> 个包 · <b>1.4 GB</b></span>
+            </span>
+            <span class="env-sub">最近改动 2026-07-26 · <code>C:\Users\user\miniconda3\envs\iTransformer-main</code></span>
+          </span>
+          <span class="env-right">
+            <span class="sizebar" aria-hidden="true"><i style="width:100%"></i></span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </span>
+        </button>
+        <div class="env-detail">
+          <div class="detail-box">
+            <div class="fact-grid">
+              <div class="fact"><div class="k">Python 版本</div><div class="v">3.9.25</div></div>
+              <div class="fact"><div class="k">已安装包</div><div class="v">20 个</div></div>
+              <div class="fact"><div class="k">最近改动</div><div class="v">2026-07-26 13:11（约 5 个月前）</div></div>
+              <div class="fact"><div class="k">占用空间</div><div class="v">1.4 GB（35,928 个文件）</div></div>
+              <div class="fact" style="grid-column:1/-1"><div class="k">目录</div><div class="v mono">C:\Users\user\miniconda3\envs\iTransformer-main</div></div>
+            </div>
+            <div class="detail-note">
+              用不上的环境可以在终端用 conda 官方命令删除：<code>conda env remove -n iTransformer-main</code>（我们不会替你删，也不会动里面的代码和项目）。
+            </div>
+            <div class="detail-actions">
+              <button class="btn-outline" type="button"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>打开目录</button>
+              <button class="btn-soft" type="button" id="copy-rm"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>复制删除命令</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 包缓存 pkgs -->
+      <div class="section-bar" style="padding-left:0;padding-right:0;padding-top:6px">
+        <span class="t">包缓存 pkgs（共享目录）</span>
+        <span class="h">和环境硬链接共享，不能手删，只能交给 conda 官方命令</span>
+      </div>
+      <div class="env-card pkgs-card open">
+        <button class="env-head" type="button" data-toggle>
+          <span class="env-ico pkgs">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8l-9-5-9 5v8l9 5 9-5z"/><path d="M3 8l9 5 9-5"/><path d="M12 13v8"/></svg>
+          </span>
+          <span class="env-main">
+            <span class="env-line1">
+              <span class="env-name">pkgs 包缓存</span>
+              <span class="pill-sm pill-warn">只能官方清理</span>
+              <span class="env-meta">20 个包目录 · <b>868 MB</b></span>
+            </span>
+            <span class="env-sub">conda 报告可清 <b style="color:var(--color-text-main)">≈ 35.2 MB</b> · <code>C:\Users\user\miniconda3\pkgs</code></span>
+          </span>
+          <span class="env-right">
+            <span class="sizebar" aria-hidden="true"><i style="width:61%"></i></span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </span>
+        </button>
+        <div class="env-detail">
+          <div class="detail-box">
+            <div class="detail-note" style="margin-top:0;padding-top:0;border-top:none">
+              conda 自己报告的<b style="color:var(--color-text-main)">可清项</b>（dry-run 只读估算）；其余 pkgs 内容正被在用环境引用，不会动：
+            </div>
+            <div class="pkgs-breakdown">
+              <div class="b"><div class="k">压缩包 tarballs · 20 个</div><div class="v">35.1 MB</div></div>
+              <div class="b"><div class="k">未使用的包 · 2 个</div><div class="v">0.1 MB</div></div>
+              <div class="b"><div class="k">索引缓存</div><div class="v">1 处</div></div>
+              <div class="b"><div class="k">临时文件 / 日志</div><div class="v">无</div></div>
+            </div>
+            <div class="pkgs-clean-row">
+              <div class="l">预计可释放 <b>≈ 35.2 MB</b>（以清理后实际为准；可清的不多，可以攒多了再清）</div>
+              <button class="btn-primary" type="button">用官方命令清理…</button>
+            </div>
+            <div class="cleaning-box" id="cleaning-box" style="display:none">
+              <span class="spinner"></span>
+              正在运行 conda clean --all……已用时 3 秒（官方命令执行中，请稍候，完成后会弹窗告知）
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="foot">
+      <div class="trust">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span>只读查看，不会自动删除任何环境；要删环境请用官方命令 <code>conda env remove -n 名称</code>（在环境详情里可复制）。</span>
+      </div>
+      <button class="btn-outline" type="button">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        打开 conda 目录
+      </button>
+    </div>
+  </div>
+</div>
+
+<!-- 确认清理弹窗 -->
+<div class="overlay s s-confirm">
+  <div class="modal narrow" role="dialog" aria-modal="true">
+    <div class="cf-head">
+      <span class="cf-ico">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 4v6c0 5-3.8 7.4-9 8-5.2-.6-9-3-9-8V7z"/><path d="M9 12l2 2 4-4"/></svg>
+      </span>
+      <div>
+        <div class="cf-title">确认用 conda 官方命令清理包缓存？</div>
+        <div class="cf-sub">预计可释放 <b>≈ 35.2 MB</b></div>
+      </div>
+    </div>
+    <div class="step">
+      <span class="num">1</span>
+      <div><div class="st">会运行本机 conda 的官方清理命令</div><div class="sp">命令：conda clean --all（后台执行，不弹黑窗、不用管理员）</div></div>
+    </div>
+    <div class="step">
+      <span class="num">2</span>
+      <div><div class="st">只清未使用的压缩包、未使用包与索引缓存</div><div class="sp">不碰正在用的 Python 环境，也不会改你的代码和项目</div></div>
+    </div>
+    <div class="step">
+      <span class="num ok">✓</span>
+      <div><div class="st">没有影响，以后装包时会按需重新下载</div><div class="sp">通常几秒到几十秒；完成后会弹窗告诉你实际释放了多少</div></div>
+    </div>
+    <div class="cf-note">pkgs 目录共 868 MB，但大部分与在用环境共享不会动；实际释放以 conda 清理结果为准。</div>
+    <div class="m-actions">
+      <button class="btn-ghost" type="button">再想想</button>
+      <button class="btn-primary" type="button">我已了解，开始清理</button>
+    </div>
+  </div>
+</div>
+
+<!-- 完成弹窗 -->
+<div class="overlay s s-done">
+  <div class="modal center" role="dialog" aria-modal="true">
+    <div class="done-ico">
+      <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+    </div>
+    <div class="done-title">conda 包缓存清理完成</div>
+    <div class="done-sub">本次释放</div>
+    <div class="done-big">35.2 MB</div>
+    <div class="done-note">pkgs 目录：868 MB → 833 MB（其余仍在被在用环境使用）</div>
+    <div class="pill">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+      历史累计已释放 <b>2.46 GB</b>
+    </div>
+    <button class="done-btn" type="button">好的，收下了</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* 预览工具条 */
+const stateBtns = document.querySelectorAll('.mockbar button[data-st]');
+function applyState(st){
+  document.body.dataset.state = st;
+  stateBtns.forEach(x => x.classList.toggle('on', x.dataset.st === st));
+  const cb = document.getElementById('cleaning-box');
+  if (cb) cb.style.display = st === 'cleaning' ? 'flex' : 'none';
+  const pkgsBtn = document.querySelector('.pkgs-clean-row .btn-primary');
+  if (pkgsBtn) pkgsBtn.disabled = st === 'cleaning';
+}
+stateBtns.forEach(b => b.addEventListener('click', () => applyState(b.dataset.st)));
+const themeBtn = document.getElementById('btn-theme');
+themeBtn.addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  themeBtn.textContent = dark ? '浅色' : '深色';
+});
+const params = new URLSearchParams(location.search);
+if (params.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+if (params.get('state')) applyState(params.get('state'));
+
+/* 环境/缓存卡片展开收起 */
+document.querySelectorAll('[data-toggle]').forEach(btn => {
+  btn.addEventListener('click', () => btn.closest('.env-card').classList.toggle('open'));
+});
+/* 提示条 */
+let toastTimer = null;
+function toast(msg){
+  const el = document.getElementById('toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+const copyBtn = document.getElementById('copy-rm');
+if (copyBtn) copyBtn.addEventListener('click', () => toast('已复制：conda env remove -n iTransformer-main（只复制，不自动执行）'));
+document.querySelectorAll('.btn-outline').forEach(b => {
+  if (b.id === 'copy-rm') return;
+  b.addEventListener('click', () => toast('设计稿演示：在资源管理器中打开对应目录'));
+});
+</script>
+</body>
+</html>

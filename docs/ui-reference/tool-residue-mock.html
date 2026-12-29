@@ -1,0 +1,1138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>软件残留与数据盘点 · 高级功能设计稿（#2 工具残留 + #4 AppData 盘点）</title>
+<style>
+  /* ============ 设计令牌（与 disk-butler tokens.css 一致） ============ */
+  :root{
+    --color-bg:#f7f9fb; --color-surface:#ffffff;
+    --color-primary:#14b8a6; --color-primary-dark:#0d9488; --color-primary-soft:#ccfbf1;
+    --color-text-main:#1e293b; --color-text-secondary:#64748b; --color-line:#e2e8f0;
+    --color-good-bg:#d1fae5; --color-good-text:#065f46;
+    --color-warn-bg:#fffbeb; --color-warn-bg-strong:#fef3c7; --color-warn-border:#fde68a;
+    --color-warn-icon:#d97706; --color-warn-gradient:#fbbf24; --color-warn-text:#92400e;
+    --color-warn-text-strong:#b45309;
+    --color-danger:#dc2626; --color-danger-dark:#b91c1c; --color-danger-bg:#fee2e2;
+    --color-danger-bg-soft:#fef2f2; --color-danger-border:#fca5a5; --color-danger-text:#991b1b;
+    --color-tag-bg:#f1f5f9; --color-tag-text:#475569;
+    --color-tag-cyan-bg:#ecfeff; --color-tag-cyan-text:#155e75;
+    --shadow-card:0 1px 3px rgb(15 23 42/.06),0 8px 24px rgb(15 23 42/.04);
+    --shadow-card-hover:0 2px 6px rgb(15 23 42/.08),0 12px 32px rgb(15 23 42/.08);
+    --font-sans:system-ui,"Microsoft YaHei UI","MiSans",sans-serif;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --color-bg:#0f172a; --color-surface:#1e293b;
+      --color-primary:#2dd4bf; --color-primary-dark:#14b8a6; --color-primary-soft:#134e4a;
+      --color-text-main:#e2e8f0; --color-text-secondary:#94a3b8; --color-line:#334155;
+      --color-good-bg:#064e3b; --color-good-text:#6ee7b7;
+      --color-warn-bg:#451a03; --color-warn-bg-strong:#78350f; --color-warn-border:#b45309;
+      --color-warn-icon:#fbbf24; --color-warn-gradient:#f59e0b; --color-warn-text:#fde68a;
+      --color-warn-text-strong:#fcd34d;
+      --color-danger:#ef4444; --color-danger-dark:#dc2626; --color-danger-bg:#450a0a;
+      --color-danger-bg-soft:#7f1d1d; --color-danger-border:#b91c1c; --color-danger-text:#fecaca;
+      --color-tag-bg:#334155; --color-tag-text:#cbd5e1;
+      --color-tag-cyan-bg:#083344; --color-tag-cyan-text:#67e8f9;
+      --shadow-card:0 1px 3px rgb(0 0 0/.4),0 8px 24px rgb(0 0 0/.3);
+      --shadow-card-hover:0 2px 6px rgb(0 0 0/.5),0 12px 32px rgb(0 0 0/.4);
+    }
+  }
+  :root[data-theme="dark"]{
+    --color-bg:#0f172a; --color-surface:#1e293b;
+    --color-primary:#2dd4bf; --color-primary-dark:#14b8a6; --color-primary-soft:#134e4a;
+    --color-text-main:#e2e8f0; --color-text-secondary:#94a3b8; --color-line:#334155;
+    --color-good-bg:#064e3b; --color-good-text:#6ee7b7;
+    --color-warn-bg:#451a03; --color-warn-bg-strong:#78350f; --color-warn-border:#b45309;
+    --color-warn-icon:#fbbf24; --color-warn-gradient:#f59e0b; --color-warn-text:#fde68a;
+    --color-warn-text-strong:#fcd34d;
+    --color-danger:#ef4444; --color-danger-dark:#dc2626; --color-danger-bg:#450a0a;
+    --color-danger-bg-soft:#7f1d1d; --color-danger-border:#b91c1c; --color-danger-text:#fecaca;
+    --color-tag-bg:#334155; --color-tag-text:#cbd5e1;
+    --color-tag-cyan-bg:#083344; --color-tag-cyan-text:#67e8f9;
+    --shadow-card:0 1px 3px rgb(0 0 0/.4),0 8px 24px rgb(0 0 0/.3);
+    --shadow-card-hover:0 2px 6px rgb(0 0 0/.5),0 12px 32px rgb(0 0 0/.4);
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;min-height:100%}
+  body{font-family:var(--font-sans);font-size:14px;line-height:1.5;color:var(--color-text-main);background:var(--color-bg);-webkit-font-smoothing:antialiased}
+  button{font-family:inherit;cursor:pointer}
+  code{font-family:ui-monospace,"Cascadia Mono",Consolas,monospace;font-size:11.5px;background:var(--color-bg);border-radius:4px;padding:1px 4px}
+  ::-webkit-scrollbar{width:8px;height:8px}
+  ::-webkit-scrollbar-thumb{background:var(--color-line);border-radius:999px}
+  ::-webkit-scrollbar-track{background:transparent}
+
+  /* 设计稿工具条 */
+  .mockbar{
+    position:fixed; top:10px; left:50%; transform:translateX(-50%); z-index:60;
+    display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:6px;
+    max-width:96vw; padding:6px 10px; border-radius:14px; font-size:12px; color:var(--color-text-secondary);
+    background:color-mix(in srgb, var(--color-surface) 92%, transparent); box-shadow:var(--shadow-card); backdrop-filter:blur(6px);
+  }
+  .mockbar b{color:var(--color-text-main)}
+  .mockbar .sep{width:1px;height:14px;background:var(--color-line);margin:0 2px}
+  .mockbar .note{font-size:10.5px;opacity:.85}
+  .mockbar button{border:1px solid var(--color-line);background:transparent;color:var(--color-text-secondary);font-size:11px;padding:3px 9px;border-radius:999px}
+  .mockbar button:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+  .mockbar button.on{background:var(--color-primary);border-color:var(--color-primary);color:#fff}
+
+  .stage{min-height:100vh; display:flex; align-items:center; justify-content:center; padding:104px 20px 40px; background:var(--color-bg)}
+  .page{width:min(860px,100%)}
+
+  /* ============ 入口卡片 ============ */
+  .sec-head{display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:8px}
+  .sec-head .t{display:flex;align-items:center;gap:6px;font-size:14px;font-weight:600}
+  .sec-head .h{font-size:12px;color:var(--color-text-secondary)}
+  .adv-card{background:var(--color-surface); border-radius:16px; padding:16px; box-shadow:var(--shadow-card)}
+  .adv-title-row{display:flex; flex-wrap:wrap; align-items:center; gap:8px}
+  .adv-name{font-size:14px;font-weight:600}
+  .badge{display:inline-flex;align-items:center;padding:2px 8px;border-radius:999px;font-size:10.5px;font-weight:600}
+  .badge-good{background:var(--color-good-bg);color:var(--color-good-text)}
+  .badge-neutral{background:var(--color-tag-bg);color:var(--color-tag-text)}
+  .desc{margin-top:4px;font-size:12px;line-height:1.7;color:var(--color-text-secondary)}
+  .impact{margin-top:2px;font-size:12px;line-height:1.7}
+  .impact .lbl{color:var(--color-text-secondary)}
+  .check-btn{margin-top:12px;border:1px solid var(--color-line);background:transparent;color:var(--color-text-main);border-radius:12px;padding:8px 16px;font-size:12px;font-weight:500;transition:.15s}
+  .check-btn:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+  .summary-box{margin-top:12px;border-radius:12px;background:var(--color-bg);padding:10px 14px;font-size:12px;color:var(--color-text-secondary);line-height:1.6}
+  .summary-box b{color:var(--color-text-main)}
+
+  /* 状态显隐 */
+  .s{display:none !important}
+  body[data-state="card"] .s-card{display:block !important}
+  body[data-state="scanning"] .overlay.s-scan{display:flex !important}
+  body[data-state="tabA"] .overlay.s-main, body[data-state="tabB"] .overlay.s-main,
+  body[data-state="confirm"] .overlay.s-main, body[data-state="cleaning"] .overlay.s-main,
+  body[data-state="done"] .overlay.s-main{display:flex !important}
+  body[data-state="confirm"] .overlay.s-confirm{display:flex !important}
+  body[data-state="done"] .overlay.s-done{display:flex !important}
+  .tabpane{display:none}
+  body[data-tab="a"] .tabpane-a{display:block}
+  body[data-tab="b"] .tabpane-b{display:block}
+  body[data-state="cleaning"] .cleaning-bar{display:flex !important}
+
+  .overlay{display:none;position:fixed;inset:0;z-index:40;align-items:center;justify-content:center;padding:24px;background:rgba(15,23,42,.3);animation:bg-in .2s ease-out}
+  :root[data-theme="dark"] .overlay{background:rgba(0,0,0,.55)}
+  .overlay.s-confirm, .overlay.s-done{z-index:50}
+  @keyframes bg-in{from{opacity:0}to{opacity:1}}
+
+  /* ============ 主弹窗 ============ */
+  .modal{
+    width:min(860px,100%); max-height:calc(100vh - 120px); display:flex; flex-direction:column; overflow:hidden;
+    background:var(--color-surface); border-radius:24px; box-shadow:var(--shadow-card-hover);
+    animation:modal-in .28s cubic-bezier(.16,1,.3,1);
+  }
+  .modal.narrow{width:min(560px,100%); max-height:none; display:block; padding:28px}
+  .modal.center{width:min(512px,100%); max-height:none; display:block; padding:32px 32px 28px; text-align:center}
+  @keyframes modal-in{from{opacity:0;transform:scale(.94) translateY(10px)}to{opacity:1;transform:none}}
+  @media (prefers-reduced-motion:reduce){.modal,.overlay{animation:none}}
+
+  .head{display:flex; align-items:flex-start; gap:14px; padding:24px 28px 14px}
+  .head-ico{width:46px;height:46px;flex:none;border-radius:14px;background:var(--color-primary-soft);color:var(--color-primary-dark);display:flex;align-items:center;justify-content:center}
+  .head-title{font-size:20px;font-weight:700;line-height:1.35;letter-spacing:.2px}
+  .head-sub{margin-top:3px;font-size:13px;color:var(--color-text-secondary);line-height:1.6}
+  .head-sub b{color:var(--color-text-main);font-weight:600}
+  .icon-btn{width:34px;height:34px;flex:none;border:none;border-radius:10px;background:transparent;color:var(--color-text-secondary);display:flex;align-items:center;justify-content:center;transition:.15s}
+  .icon-btn:hover{background:var(--color-bg);color:var(--color-text-main)}
+
+  .tabs{display:inline-flex; gap:4px; margin:0 28px; padding:4px; border-radius:12px; background:var(--color-bg); align-self:flex-start}
+  .tab{border:none;background:transparent;border-radius:9px;padding:7px 14px;font-size:12.5px;color:var(--color-text-secondary);display:inline-flex;align-items:center;gap:6px;transition:.15s}
+  .tab:hover{color:var(--color-text-main)}
+  .tab.on{background:var(--color-surface);color:var(--color-text-main);font-weight:600;box-shadow:var(--shadow-card)}
+  .tab .cnt{font-size:11px;color:var(--color-text-secondary);font-weight:500}
+
+  .body{flex:1;min-height:0;overflow-y:auto;padding:6px 28px 10px}
+
+  /* 工具残留列表 */
+  .grp-head{display:flex;align-items:center;gap:8px;margin:14px 0 8px}
+  .grp-title{font-size:13px;font-weight:600}
+  .grp-meta{font-size:11.5px;color:var(--color-text-secondary);margin-left:8px}
+  .bulk-link{margin-left:auto;border:none;background:transparent;color:var(--color-text-secondary);font-size:11.5px;text-decoration:underline;text-underline-offset:2px;padding:2px 4px}
+  .bulk-link:hover{color:var(--color-primary-dark)}
+  .item{border-radius:14px;border:1.5px solid transparent;background:var(--color-bg);margin-bottom:10px;transition:border-color .15s, background .15s, box-shadow .15s}
+  .item:hover{box-shadow:var(--shadow-card)}
+  .item.on{border-color:var(--color-primary);background:color-mix(in srgb,var(--color-primary-soft) 42%,var(--color-surface))}
+  .item-head{display:flex;align-items:center;gap:12px;padding:10px 10px 10px 14px}
+  .item-main{flex:1;min-width:0;border:none;background:transparent;padding:0;text-align:left;color:inherit}
+  .item-line1{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .item-name{font-size:14px;font-weight:700}
+  .item-line2{margin-top:2px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--color-text-secondary)}
+  .item-line2 code{background:transparent;padding:0;font-size:11.5px;color:var(--color-text-secondary)}
+  .item-size{font-size:13.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+  .mini-btn{width:28px;height:28px;flex:none;border:none;border-radius:8px;background:transparent;color:var(--color-text-secondary);display:flex;align-items:center;justify-content:center}
+  .mini-btn:hover{background:var(--color-line);color:var(--color-text-main)}
+  .chev{width:28px;height:28px;flex:none;border:none;border-radius:8px;background:transparent;color:var(--color-text-secondary);display:flex;align-items:center;justify-content:center;transition:transform .2s}
+  .item.open .chev, .app-group.open .chev{transform:rotate(180deg)}
+
+  /* 自定义复选框 */
+  .check{position:relative;width:20px;height:20px;flex:none;display:block;cursor:pointer}
+  .check input{position:absolute;inset:0;z-index:2;opacity:0;margin:0;width:100%;height:100%;cursor:pointer}
+  .check .box{pointer-events:none;width:20px;height:20px;border-radius:6px;border:1.5px solid color-mix(in srgb,var(--color-text-secondary) 40%,transparent);background:var(--color-surface);display:flex;align-items:center;justify-content:center;transition:.15s}
+  .check input:checked + .box{background:var(--color-primary);border-color:var(--color-primary)}
+  .check .box svg{opacity:0;transform:scale(.75);transition:.15s;color:#fff}
+  .check input:checked + .box svg{opacity:1;transform:scale(1)}
+  .check input:indeterminate + .box{background:var(--color-primary);border-color:var(--color-primary)}
+  .check input:indeterminate + .box::after{content:"";width:9px;height:2.5px;border-radius:2px;background:#fff}
+  .check input:indeterminate + .box svg{display:none}
+  .lock-box{width:20px;height:20px;flex:none;border-radius:6px;background:var(--color-tag-bg);color:var(--color-text-secondary);display:flex;align-items:center;justify-content:center}
+
+  .pill-sm{display:inline-flex;align-items:center;border-radius:999px;padding:1px 7px;font-size:10.5px;font-weight:600}
+  .pill-soft{background:var(--color-primary-soft);color:var(--color-primary-dark)}
+  .pill-neutral{background:var(--color-tag-bg);color:var(--color-tag-text)}
+  .pill-warn{background:var(--color-warn-bg-strong);color:var(--color-warn-text)}
+  .pill-danger{background:var(--color-danger-bg-soft);color:var(--color-danger-text)}
+  .pill-cyan{background:var(--color-tag-cyan-bg);color:var(--color-tag-cyan-text)}
+  .pill-lock{background:var(--color-tag-bg);color:var(--color-tag-text)}
+
+  .item-detail, .ag-detail{display:none;padding:0 12px 12px 46px}
+  .item.open .item-detail, .app-group.open .ag-detail{display:block;animation:detail-in .2s ease-out}
+  @keyframes detail-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+  .detail-box{border-radius:12px;background:var(--color-surface);border:1px solid var(--color-line);padding:12px 14px}
+  .desc-line{font-size:12px;line-height:1.7;color:var(--color-text-secondary)}
+  .desc-line b{color:var(--color-text-main)}
+  .warn-banner{margin-top:8px;border-radius:10px;background:var(--color-warn-bg-strong);color:var(--color-warn-text);padding:8px 11px;font-size:11.5px;line-height:1.65}
+  .warn-banner code{background:transparent;padding:0;color:inherit}
+  .detail-actions{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+  .btn-outline{border:1px solid var(--color-line);background:var(--color-surface);color:var(--color-text-main);border-radius:10px;padding:6px 12px;font-size:12px;font-weight:500;display:inline-flex;align-items:center;gap:5px}
+  .btn-outline:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+
+  /* AppData 盘点工具栏 */
+  .ad-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:12px 0 8px}
+  .ad-search{flex:1;min-width:180px;border:1px solid var(--color-line);background:var(--color-surface);border-radius:10px;padding:7px 11px;font-size:12px;color:var(--color-text-main);font-family:inherit;outline:none}
+  .ad-search:focus{border-color:var(--color-primary)}
+  .fchips{display:flex;flex-wrap:wrap;gap:6px}
+  .fchip{border:1px solid var(--color-line);background:transparent;color:var(--color-text-secondary);border-radius:999px;padding:4px 10px;font-size:11px;font-weight:500}
+  .fchip:hover{border-color:var(--color-primary);color:var(--color-primary-dark)}
+  .fchip.on{background:var(--color-primary);border-color:var(--color-primary);color:#fff}
+  .ad-hint{margin:2px 0 8px;font-size:11.5px;color:var(--color-text-secondary);line-height:1.6}
+
+  /* AppData 软件分组卡片 */
+  .app-group{border-radius:14px;background:var(--color-bg);margin-bottom:10px;border:1.5px solid transparent;transition:.15s}
+  .ag-head{display:flex;align-items:center;gap:10px;padding:10px 10px 10px 12px}
+  .ag-main{flex:1;min-width:0;border:none;background:transparent;padding:0;text-align:left;color:inherit}
+  .ag-line1{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+  .ag-name{font-size:14px;font-weight:700}
+  .ag-line2{margin-top:1px;font-size:11.5px;color:var(--color-text-secondary)}
+  .ag-size{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+  .ag-detail{padding:0 12px 10px 42px}
+  .ag-note{font-size:11.5px;line-height:1.65;color:var(--color-text-secondary);background:var(--color-surface);border:1px solid var(--color-line);border-radius:10px;padding:8px 11px;margin-bottom:8px}
+  .ag-note.warn{background:var(--color-warn-bg-strong);border-color:transparent;color:var(--color-warn-text)}
+  .ag-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border-radius:10px}
+  .ag-row + .ag-row{margin-top:2px}
+  .ag-row:hover{background:color-mix(in srgb,var(--color-line) 40%,transparent)}
+  .ag-row.on{background:color-mix(in srgb,var(--color-primary-soft) 42%,var(--color-surface))}
+  .ag-path{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
+  .ag-path code{background:transparent;padding:0;font-size:12px;color:var(--color-text-main)}
+  .ag-sub{font-size:11px;color:var(--color-text-secondary)}
+  .ag-row-size{font-size:12.5px;font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;flex:none}
+
+  /* 底部 */
+  .cleaning-bar{display:flex;align-items:center;gap:8px;margin:0 28px 8px;border-radius:12px;background:var(--color-bg);padding:9px 14px;font-size:12px;color:var(--color-text-secondary)}
+  .spinner{width:15px;height:15px;border:2px solid var(--color-line);border-top-color:var(--color-primary);border-radius:50%;animation:spin .8s linear infinite;flex:none}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .foot{display:flex;align-items:center;gap:14px;padding:12px 28px 16px;border-top:1px solid var(--color-line);background:var(--color-surface)}
+  .foot-l{flex:1;min-width:0}
+  .sum{font-size:13px;color:var(--color-text-secondary);display:flex;align-items:baseline;gap:5px;flex-wrap:wrap}
+  .sum b{color:var(--color-text-main);font-size:14.5px;font-weight:700;font-variant-numeric:tabular-nums}
+  .sum .clr{border:none;background:transparent;color:var(--color-text-secondary);font-size:11.5px;text-decoration:underline;text-underline-offset:2px;padding:0 2px}
+  .sum .clr:hover{color:var(--color-primary-dark)}
+  .trust{display:flex;align-items:center;gap:5px;margin-top:4px;font-size:11.5px;color:var(--color-text-secondary);line-height:1.5}
+  .trust svg{flex:none;color:var(--color-primary)}
+  .btn-danger-soft{
+    flex:none;height:42px;padding:0 18px;border-radius:12px;font-size:13.5px;font-weight:600;white-space:nowrap;
+    background:var(--color-danger-bg-soft);border:1px solid var(--color-danger-border);color:var(--color-danger-text);transition:.15s;
+  }
+  .btn-danger-soft:hover:not(:disabled){background:var(--color-danger-bg)}
+  .btn-danger-soft:disabled{background:var(--color-tag-bg);border-color:transparent;color:var(--color-text-secondary);opacity:.8;cursor:not-allowed}
+
+  /* 确认 / 完成弹窗 */
+  .cf-head{display:flex;align-items:center;gap:12px}
+  .cf-ico{width:44px;height:44px;flex:none;border-radius:12px;display:flex;align-items:center;justify-content:center}
+  .cf-ico.danger{background:var(--color-danger-bg-soft);color:var(--color-danger-text)}
+  .cf-title{font-size:18px;font-weight:600;line-height:1.4}
+  .cf-sub{margin-top:2px;font-size:12px;color:var(--color-text-secondary)}
+  .cf-sub b{color:var(--color-danger-text)}
+  .cf-list{margin-top:14px;border-radius:12px;background:var(--color-bg);padding:10px 14px;max-height:150px;overflow-y:auto}
+  .cf-row{display:flex;align-items:baseline;gap:10px;padding:3px 0;font-size:12px}
+  .cf-row code{flex:1;min-width:0;background:transparent;padding:0;font-size:11.5px;color:var(--color-text-main);word-break:break-all}
+  .cf-row span{flex:none;color:var(--color-text-secondary);font-variant-numeric:tabular-nums}
+  .cf-warn{margin-top:12px;border-radius:12px;background:var(--color-danger-bg-soft);color:var(--color-danger-text);padding:10px 13px;font-size:12px;line-height:1.65}
+  .cf-warn b{font-weight:700}
+  .cf-note{margin-top:10px;border-radius:10px;background:var(--color-bg);padding:8px 12px;font-size:11.5px;line-height:1.6;color:var(--color-text-secondary)}
+  .m-actions{display:flex;gap:12px;margin-top:22px}
+  .btn-ghost{flex:1;border:1px solid var(--color-line);background:transparent;color:var(--color-text-main);border-radius:12px;padding:12px 0;font-size:14px;font-weight:500}
+  .btn-ghost:hover{background:var(--color-bg)}
+  .btn-danger{flex:1;border:none;border-radius:12px;background:var(--color-danger);color:#fff;padding:12px 0;font-size:14px;font-weight:600}
+  .btn-danger:hover{background:var(--color-danger-dark)}
+  .done-ico{width:80px;height:80px;border-radius:24px;background:var(--color-primary-soft);color:var(--color-primary);display:flex;align-items:center;justify-content:center;margin:0 auto}
+  .done-title{margin-top:16px;font-size:18px;font-weight:600}
+  .done-sub{margin-top:12px;font-size:12px;color:var(--color-text-secondary)}
+  .done-big{font-size:36px;font-weight:700;color:var(--color-primary-dark);line-height:1.3;font-variant-numeric:tabular-nums}
+  .done-note{margin-top:8px;font-size:13px;color:var(--color-text-secondary)}
+  .pill{margin-top:16px;display:inline-flex;align-items:center;gap:6px;border-radius:999px;background:var(--color-warn-bg-strong);color:var(--color-warn-text-strong);padding:6px 16px;font-size:12px}
+  .done-btn{margin-top:24px;width:100%;border:none;border-radius:12px;background:var(--color-primary);color:#fff;padding:12px 0;font-size:14px;font-weight:600}
+  .done-btn:hover{background:var(--color-primary-dark)}
+
+  .scan-box{text-align:center}
+  .scan-box .spinner{width:26px;height:26px;margin:0 auto;border-width:3px}
+  .scan-title{margin-top:12px;font-size:15px;font-weight:600}
+  .scan-sub{margin-top:4px;font-size:12px;color:var(--color-text-secondary);line-height:1.6}
+  .toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%) translateY(8px);background:var(--color-text-main);color:var(--color-surface);font-size:12.5px;padding:9px 16px;border-radius:999px;box-shadow:var(--shadow-card-hover);opacity:0;pointer-events:none;transition:.2s;z-index:70}
+  .toast.show{opacity:1;transform:translateX(-50%)}
+  @media (prefers-reduced-motion:reduce){.spinner{animation:none}}
+
+  @media (max-width:720px){
+    .head,.body,.foot{padding-left:20px;padding-right:20px}
+    .tabs{margin:0 20px}
+    .cleaning-bar{margin:0 20px 8px}
+    .foot{flex-direction:column;align-items:stretch}
+    .btn-danger-soft{width:100%}
+    .item-detail,.ag-detail{padding-left:14px}
+  }
+</style>
+</head>
+<body data-state="tabA" data-tab="a">
+<div class="mockbar">
+  <b>设计稿</b> · 软件残留与数据盘点（#2 + #4 合并高级功能）
+  <span class="sep"></span>
+  <button data-st="card">卡片首态</button>
+  <button data-st="scanning">扫描中</button>
+  <button data-st="tabA" class="on">工具残留 Tab</button>
+  <button data-st="tabB">AppData 盘点 Tab</button>
+  <button data-st="confirm">确认弹窗</button>
+  <button data-st="cleaning">清理中</button>
+  <button data-st="done">完成弹窗</button>
+  <span class="sep"></span>
+  <button id="btn-theme">深色</button>
+  <span class="note">大小/路径取本机实测 · AppData 列表为节选（共 77 项）</span>
+</div>
+
+<div class="stage">
+  <div class="page">
+    <div class="sec-head">
+      <span class="t">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>
+        高级 · 软件残留与数据盘点
+      </span>
+      <span class="h">不判断已卸载，只列事实，由你勾选清理</span>
+    </div>
+
+    <div class="adv-card">
+      <div class="adv-title-row">
+        <span class="adv-name">盘点工具残留缓存与 AppData 里的软件目录</span>
+        <span class="badge badge-good">无需管理员</span>
+        <span class="badge badge-neutral">只列事实</span>
+        <span class="badge badge-neutral">默认全不勾</span>
+      </div>
+      <div class="desc">
+        把已知工具留下的缓存 / 任务数据（opencode、codex、puppeteer…）和 AppData 里全部软件目录一次列出来：
+        <b style="color:var(--color-text-main)">大小、最近写入、归属</b>都写清楚——不替你判断“已卸载”，也不自动删，由你看完再勾。
+      </div>
+      <div class="impact">
+        <span class="lbl">删了会怎样：</span>
+        ⚠ 删除不可恢复：缓存删了会按需重新下载，但<b>历史会话 / 任务 / 自写技能删了就没了</b>。拿不准就先点开目录看看，或者干脆别勾。
+      </div>
+
+      <div class="s s-card">
+        <div class="summary-box">
+          最近一次扫描：工具残留 <b>8 项 · 5.70 GB</b>；AppData <b>77 个目录 · 47.0 GB</b>（按软件分组全部列出）
+        </div>
+        <button class="check-btn" type="button">打开盘点列表（查看 / 清理）</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 扫描中弹窗 -->
+<div class="overlay s s-scan">
+  <div class="modal narrow scan-box">
+    <span class="spinner"></span>
+    <div class="scan-title">正在扫描工具残留与 AppData 目录</div>
+    <div class="scan-sub">只读统计每个目录的大小和最近写入时间；AppData 较大时可能要几十秒，请稍候……<br>已用时 6 秒</div>
+  </div>
+</div>
+
+<!-- 主弹窗：双 Tab -->
+<div class="overlay s s-main">
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="dlg-title">
+    <div class="head">
+      <span class="head-ico" aria-hidden="true">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l9 5-9 5-9-5z"/><path d="M3 12l9 5 9-5"/><path d="M3 17l9 5 9-5"/></svg>
+      </span>
+      <div style="flex:1;min-width:0">
+        <div class="head-title" id="dlg-title">软件残留与数据盘点</div>
+        <div class="head-sub">不判断“已卸载”，只把看到的事实列出来 —— <b>大小、最近写入、归属、可能的后果</b>；勾选后再二次确认清理。</div>
+      </div>
+      <button class="icon-btn" title="重新扫描" aria-label="重新扫描">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 0 1 15.5-6.3L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-15.5 6.3L3 16"/><path d="M3 21v-5h5"/></svg>
+      </button>
+      <button class="icon-btn" title="关闭" aria-label="关闭">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab on" data-tabbtn="a" role="tab">工具缓存与残留 <span class="cnt">8 项 · 5.70 GB</span></button>
+      <button class="tab" data-tabbtn="b" role="tab">AppData 目录盘点 <span class="cnt">77 个 · 47.0 GB</span></button>
+    </div>
+
+    <div class="body">
+      <!-- ===== Tab A：工具缓存与残留（#2） ===== -->
+      <div class="tabpane tabpane-a">
+        <div class="grp-head">
+          <span class="grp-title">可再生缓存</span>
+          <span class="grp-meta">4 项 · 3.20 GB · 删了会按需重新下载</span>
+          <button class="bulk-link" data-bulk="cache">全选本组</button>
+        </div>
+
+        <!-- 1 opencode cache（默认展开） -->
+        <div class="item open" data-item="opencode-cache">
+          <div class="item-head">
+            <label class="check">
+              <input type="checkbox" class="pick" data-id="tool-opencode-cache" data-kind="cache" data-risk="skills" data-size="1329.5" data-name="opencode 缓存" data-path=".cache\opencode">
+              <span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            </label>
+            <button class="item-main" type="button" data-toggle-item>
+              <span class="item-line1"><span class="item-name">opencode 缓存</span><span class="pill-sm pill-soft">opencode</span><span class="pill-sm pill-warn">含自写 skills 风险</span></span>
+              <span class="item-line2"><code>.cache\opencode</code><span>·</span><span>最近写入 2026-10-09</span></span>
+            </button>
+            <span class="item-size">1.30 GB</span>
+            <button class="mini-btn" title="打开位置" data-open=".cache\opencode"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            <button class="chev" type="button" data-toggle-item aria-label="展开"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="item-detail">
+            <div class="detail-box">
+              <div class="desc-line">运行时缓存：<b>bin / npm / packages / skills</b>。删了下次运行 opencode 时会按需重新下载。</div>
+              <div class="warn-banner">⚠ 其中 <code>skills</code> 可能是你自己写的技能，不一定是缓存 —— 删前请点开目录确认；建议只清理可再下载的缓存部分。</div>
+              <div class="detail-actions"><button class="btn-outline" type="button" data-open=".cache\opencode">打开位置看看</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2 codex runtimes -->
+        <div class="item" data-item="codex-runtimes">
+          <div class="item-head">
+            <label class="check">
+              <input type="checkbox" class="pick" data-id="tool-codex-runtimes" data-kind="cache" data-risk="" data-size="1032.6" data-name="codex 运行时缓存" data-path=".cache\codex-runtimes">
+              <span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            </label>
+            <button class="item-main" type="button" data-toggle-item>
+              <span class="item-line1"><span class="item-name">codex 运行时缓存</span><span class="pill-sm pill-soft">codex</span></span>
+              <span class="item-line2"><code>.cache\codex-runtimes</code><span>·</span><span>最近写入 2026-08-03</span></span>
+            </button>
+            <span class="item-size">1.01 GB</span>
+            <button class="mini-btn" title="打开位置" data-open=".cache\codex-runtimes"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            <button class="chev" type="button" data-toggle-item aria-label="展开"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="item-detail">
+            <div class="detail-box">
+              <div class="desc-line">Codex 下载的运行时缓存。删了下次运行 Codex 相关工具时会按需重新下载。</div>
+              <div class="detail-actions"><button class="btn-outline" type="button" data-open=".cache\codex-runtimes">打开位置看看</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3 puppeteer -->
+        <div class="item" data-item="puppeteer">
+          <div class="item-head">
+            <label class="check">
+              <input type="checkbox" class="pick" data-id="tool-puppeteer" data-kind="cache" data-risk="" data-size="722.9" data-name="Puppeteer 浏览器内核" data-path=".cache\puppeteer">
+              <span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            </label>
+            <button class="item-main" type="button" data-toggle-item>
+              <span class="item-line1"><span class="item-name">Puppeteer 浏览器内核</span><span class="pill-sm pill-soft">puppeteer</span></span>
+              <span class="item-line2"><code>.cache\puppeteer</code><span>·</span><span>最近写入 2026-10-19</span></span>
+            </button>
+            <span class="item-size">0.72 GB</span>
+            <button class="mini-btn" title="打开位置" data-open=".cache\puppeteer"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            <button class="chev" type="button" data-toggle-item aria-label="展开"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="item-detail">
+            <div class="detail-box">
+              <div class="desc-line">Puppeteer 自带的 Chromium / headless 内核。删了下次用到自动化任务时会重新下载数百 MB。</div>
+              <div class="detail-actions"><button class="btn-outline" type="button" data-open=".cache\puppeteer">打开位置看看</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4 chrome-devtools-mcp -->
+        <div class="item" data-item="chrome-devtools-mcp">
+          <div class="item-head">
+            <label class="check">
+              <input type="checkbox" class="pick" data-id="tool-chrome-devtools-mcp" data-kind="cache" data-risk="profile" data-size="192.8" data-name="chrome-devtools-mcp 数据" data-path=".cache\chrome-devtools-mcp">
+              <span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            </label>
+            <button class="item-main" type="button" data-toggle-item>
+              <span class="item-line1"><span class="item-name">chrome-devtools-mcp 数据</span><span class="pill-sm pill-soft">chrome-devtools-mcp</span><span class="pill-sm pill-warn">含登录态风险</span></span>
+              <span class="item-line2"><code>.cache\chrome-devtools-mcp</code><span>·</span><span>最近写入 2026-10-18</span></span>
+            </button>
+            <span class="item-size">0.19 GB</span>
+            <button class="mini-btn" title="打开位置" data-open=".cache\chrome-devtools-mcp"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            <button class="chev" type="button" data-toggle-item aria-label="展开"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="item-detail">
+            <div class="detail-box">
+              <div class="desc-line">名字像缓存，实际是浏览器 profile（chrome-profile）。</div>
+              <div class="warn-banner">⚠ 里面可能有登录态 / Cookie —— 删了要重新登录；确认不需要再用这个工具再勾。</div>
+              <div class="detail-actions"><button class="btn-outline" type="button" data-open=".cache\chrome-devtools-mcp">打开位置看看</button></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="grp-head">
+          <span class="grp-title">任务 / 历史 / 应用数据</span>
+          <span class="grp-meta">4 项 · 2.50 GB · 删了会话就没了，默认不勾</span>
+          <button class="bulk-link" data-bulk="data">全选本组</button>
+        </div>
+
+        <!-- 5 opencode data -->
+        <div class="item" data-item="opencode-data">
+          <div class="item-head">
+            <label class="check">
+              <input type="checkbox" class="pick" data-id="tool-opencode-data" data-kind="data" data-risk="history" data-size="885.9" data-name="opencode 数据（任务/历史）" data-path=".local\share\opencode">
+              <span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            </label>
+            <button class="item-main" type="button" data-toggle-item>
+              <span class="item-line1"><span class="item-name">opencode 数据（任务 / 历史）</span><span class="pill-sm pill-soft">opencode</span><span class="pill-sm pill-warn">删了历史任务就没了</span></span>
+              <span class="item-line2"><code>.local\share\opencode</code><span>·</span><span>最近写入 2026-12-17</span></span>
+            </button>
+            <span class="item-size">0.87 GB</span>
+            <button class="mini-btn" title="打开位置" data-open=".local\share\opencode"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            <button class="chev" type="button" data-toggle-item aria-label="展开"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="item-detail">
+            <div class="detail-box">
+              <div class="desc-line">含 <b>会话记录 / 任务快照 / 日志 / 仓库缓存</b>（storage、snapshot、log、repos、tool-output）。</div>
+              <div class="warn-banner">⚠ 删了原历史任务 / 会话就找不回来了 —— 确认不再用 opencode 再勾；拿不准先别删。</div>
+              <div class="detail-actions"><button class="btn-outline" type="button" data-open=".local\share\opencode">打开位置看看</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 6 .codex -->
+        <div class="item" data-item="dot-codex">
+          <div class="item-head">
+            <label class="check">
+              <input type="checkbox" class="pick" data-id="tool-dot-codex" data-kind="data" data-risk="history" data-size="598.6" data-name="Codex 配置与历史" data-path=".codex">
+              <span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            </label>
+            <button class="item-main" type="button" data-toggle-item>
+              <span class="item-line1"><span class="item-name">Codex 配置与历史</span><span class="pill-sm pill-soft">codex</span><span class="pill-sm pill-warn">删了历史会话就没了</span></span>
+              <span class="item-line2"><code>.codex</code><span>·</span><span>最近写入 2026-12-17</span></span>
+            </button>
+            <span class="item-size">0.58 GB</span>
+            <button class="mini-btn" title="打开位置" data-open=".codex"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            <button class="chev" type="button" data-toggle-item aria-label="展开"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="item-detail">
+            <div class="detail-box">
+              <div class="desc-line">含归档会话（archived_sessions）、配置、临时文件（.tmp）等。</div>
+              <div class="warn-banner">⚠ 删了历史会话找不回；里面还有配置，重装后要重新登录/配置。</div>
+              <div class="detail-actions"><button class="btn-outline" type="button" data-open=".codex">打开位置看看</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 7 Local\OpenAI\Codex -->
+        <div class="item" data-item="openai-codex-local">
+          <div class="item-head">
+            <label class="check">
+              <input type="checkbox" class="pick" data-id="tool-openai-codex-local" data-kind="data" data-risk="" data-size="802.2" data-name="Codex 应用数据" data-path="Local\OpenAI\Codex">
+              <span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            </label>
+            <button class="item-main" type="button" data-toggle-item>
+              <span class="item-line1"><span class="item-name">Codex 应用数据</span><span class="pill-sm pill-soft">codex</span></span>
+              <span class="item-line2"><code>AppData\Local\OpenAI\Codex</code><span>·</span><span>最近写入 2026-08-02</span></span>
+            </button>
+            <span class="item-size">0.78 GB</span>
+            <button class="mini-btn" title="打开位置" data-open="Local\OpenAI\Codex"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            <button class="chev" type="button" data-toggle-item aria-label="展开"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="item-detail">
+            <div class="detail-box">
+              <div class="desc-line">Codex 的本地应用数据，可能含任务与配置。</div>
+              <div class="warn-banner">⚠ 不确定里面是什么就先点开看看；可能含任务记录/配置文件。</div>
+              <div class="detail-actions"><button class="btn-outline" type="button" data-open="Local\OpenAI\Codex">打开位置看看</button></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 8 ai.opencode.desktop -->
+        <div class="item" data-item="opencode-desktop">
+          <div class="item-head">
+            <label class="check">
+              <input type="checkbox" class="pick" data-id="tool-opencode-desktop" data-kind="data" data-risk="" data-size="277.3" data-name="opencode 桌面端数据" data-path="Roaming\ai.opencode.desktop">
+              <span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span>
+            </label>
+            <button class="item-main" type="button" data-toggle-item>
+              <span class="item-line1"><span class="item-name">opencode 桌面端数据</span><span class="pill-sm pill-soft">opencode</span></span>
+              <span class="item-line2"><code>AppData\Roaming\ai.opencode.desktop</code><span>·</span><span>最近写入 2026-10-18</span></span>
+            </button>
+            <span class="item-size">0.27 GB</span>
+            <button class="mini-btn" title="打开位置" data-open="Roaming\ai.opencode.desktop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            <button class="chev" type="button" data-toggle-item aria-label="展开"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+          </div>
+          <div class="item-detail">
+            <div class="detail-box">
+              <div class="desc-line">桌面端应用数据，可能含任务 / 登录态。</div>
+              <div class="detail-actions"><button class="btn-outline" type="button" data-open="Roaming\ai.opencode.desktop">打开位置看看</button></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== Tab B：AppData 目录盘点（#4） ===== -->
+      <div class="tabpane tabpane-b">
+        <div class="ad-toolbar">
+          <input class="ad-search" id="ad-search" placeholder="搜索软件、目录名或路径…">
+          <div class="fchips">
+            <button class="fchip on" data-f="all">全部 77</button>
+            <button class="fchip" data-f="residue">未找到安装记录 12</button>
+            <button class="fchip" data-f="inuse">在用软件 58</button>
+            <button class="fchip" data-f="locked">系统 / 聊天红线 7</button>
+          </div>
+          <button class="bulk-link" id="ad-bulk">全选当前</button>
+        </div>
+        <div class="ad-hint">
+          <b>全部显示</b>、按软件分组（默认按占用从大到小）。「找到/未找到安装记录」只陈述扫描到的事实，不代表一定已卸载；
+          系统与聊天数据（微信、QQ、钉钉…）不提供删除，请到软件内清理。
+        </div>
+
+        <!-- Microsoft (locked) -->
+        <div class="app-group" data-cat="locked" data-search="microsoft 系统 office">
+          <div class="ag-head">
+            <span class="lock-box" title="不提供删除"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">Microsoft（系统与 Office）</span><span class="pill-sm pill-lock">系统 / 厂商共用 · 不提供删除</span></span>
+              <span class="ag-line2">Roaming\Microsoft、Local\Microsoft · 2 个目录</span>
+            </button>
+            <span class="ag-size">7.23 GB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note">系统与 Office 共用数据，删了会影响开始菜单/Office/账户登录等；不提供删除。</div>
+            <div class="ag-row">
+              <span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+              <span class="ag-path"><code>Roaming\Microsoft</code><span class="ag-sub">最近写入 2026-12-22</span></span>
+              <span class="ag-row-size">3.85 GB</span>
+              <button class="mini-btn" data-open="Roaming\Microsoft"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+            <div class="ag-row">
+              <span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+              <span class="ag-path"><code>Local\Microsoft</code><span class="ag-sub">最近写入 2026-08-26</span></span>
+              <span class="ag-row-size">3.39 GB</span>
+              <button class="mini-btn" data-open="Local\Microsoft"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 剪映 -->
+        <div class="app-group" data-cat="inuse" data-search="剪映 jianyingpro">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="jianying"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">剪映（JianyingPro）</span><span class="pill-sm pill-cyan">在用软件 · 找到安装记录</span></span>
+              <span class="ag-line2">Local\JianyingPro · 1 个目录</span>
+            </button>
+            <span class="ag-size">6.11 GB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note warn">⚠ 剪映的数据目录很大，可能混着草稿/素材/缓存；草稿位置因版本而异，删前务必点开确认（草稿丢了找不回来）。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="jianying" data-id="app-jianyingpro" data-kind="appdata" data-risk="inuse" data-size="6258.5" data-name="剪映（JianyingPro）" data-path="Local\JianyingPro"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Local\JianyingPro</code><span class="ag-sub">最近写入 2025-12-15</span></span>
+              <span class="ag-row-size">6.11 GB</span>
+              <button class="mini-btn" data-open="Local\JianyingPro"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 腾讯 (locked) -->
+        <div class="app-group" data-cat="locked" data-search="腾讯 微信 qq tencent">
+          <div class="ag-head">
+            <span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">腾讯系（微信 / QQ）</span><span class="pill-sm pill-danger">聊天 / 个人数据 · 不提供删除</span></span>
+              <span class="ag-line2">Roaming\Tencent、Roaming\QQEX、Roaming\QQ · 3 个目录</span>
+            </button>
+            <span class="ag-size">4.30 GB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note">含聊天记录与个人文件（微信/QQ 数据）。请到微信 / QQ 的「设置 → 存储空间」里清理；这里不提供删除。</div>
+            <div class="ag-row"><span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="ag-path"><code>Roaming\Tencent</code><span class="ag-sub">最近写入 2026-12-20</span></span><span class="ag-row-size">3.67 GB</span><button class="mini-btn" data-open="Roaming\Tencent"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
+            <div class="ag-row"><span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="ag-path"><code>Roaming\QQEX</code><span class="ag-sub">最近写入 2026-12-28</span></span><span class="ag-row-size">441 MB</span><button class="mini-btn" data-open="Roaming\QQEX"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
+            <div class="ag-row"><span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="ag-path"><code>Roaming\QQ</code><span class="ag-sub">最近写入 2026-12-28</span></span><span class="ag-row-size">210 MB</span><button class="mini-btn" data-open="Roaming\QQ"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
+          </div>
+        </div>
+
+        <!-- Qoder 系列（默认展开） -->
+        <div class="app-group open" data-cat="inuse" data-search="qoder qodercn lingma">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="qoder"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">Qoder 系列</span><span class="pill-sm pill-cyan">在用软件 · 找到安装记录</span></span>
+              <span class="ag-line2">5 个目录 · Roaming\QoderCN 等</span>
+            </button>
+            <span class="ag-size">3.10 GB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note warn">⚠ 软件还在用：删了会重置登录状态与本地配置/缓存；拿不准先打开看看。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="qoder" data-id="app-qodercn" data-kind="appdata" data-risk="inuse" data-size="1764.2" data-name="Qoder 系列" data-path="Roaming\QoderCN"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Roaming\QoderCN</code><span class="ag-sub">最近写入 2026-10-20</span></span>
+              <span class="ag-row-size">1.72 GB</span>
+              <button class="mini-btn" data-open="Roaming\QoderCN"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="qoder" data-id="app-qoder-app" data-kind="appdata" data-risk="inuse" data-size="467.6" data-name="Qoder 系列" data-path="Roaming\com.qoder.app.stable"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Roaming\com.qoder.app.stable</code><span class="ag-sub">最近写入 2026-12-29</span></span>
+              <span class="ag-row-size">468 MB</span>
+              <button class="mini-btn" data-open="Roaming\com.qoder.app.stable"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="qoder" data-id="app-qodercn-app" data-kind="appdata" data-risk="inuse" data-size="467.0" data-name="Qoder 系列" data-path="Roaming\com.qodercn.app.stable"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Roaming\com.qodercn.app.stable</code><span class="ag-sub">最近写入 2026-12-28</span></span>
+              <span class="ag-row-size">467 MB</span>
+              <button class="mini-btn" data-open="Roaming\com.qodercn.app.stable"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="qoder" data-id="app-qoder" data-kind="appdata" data-risk="inuse" data-size="401.3" data-name="Qoder 系列" data-path="Roaming\Qoder"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Roaming\Qoder</code><span class="ag-sub">最近写入 2026-12-23</span></span>
+              <span class="ag-row-size">401 MB</span>
+              <button class="mini-btn" data-open="Roaming\Qoder"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="qoder" data-id="app-qoderwork-cn" data-kind="appdata" data-risk="inuse" data-size="72.2" data-name="Qoder 系列" data-path="Roaming\QoderWork CN"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Roaming\QoderWork CN</code><span class="ag-sub">最近写入 2026-11-30</span></span>
+              <span class="ag-row-size">72 MB</span>
+              <button class="mini-btn" data-open="Roaming\QoderWork CN"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 钉钉 (locked) -->
+        <div class="app-group" data-cat="locked" data-search="钉钉 dingtalk">
+          <div class="ag-head">
+            <span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">钉钉</span><span class="pill-sm pill-danger">含聊天数据 · 不提供删除</span></span>
+              <span class="ag-line2">Roaming\DingTalk、Local\DingTalk_133 等 · 4 个目录</span>
+            </button>
+            <span class="ag-size">2.41 GB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note">钉钉的聊天与本地数据，请在钉钉「设置 → 存储空间」里清理；这里不提供删除（一键清理里另有「钉钉网页缓存」专项）。</div>
+            <div class="ag-row"><span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="ag-path"><code>Roaming\DingTalk</code><span class="ag-sub">最近写入 2026-12-22</span></span><span class="ag-row-size">1.86 GB</span><button class="mini-btn" data-open="Roaming\DingTalk"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
+            <div class="ag-row"><span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="ag-path"><code>Local\DingTalk_133</code><span class="ag-sub">最近写入 2026-12-22</span></span><span class="ag-row-size">432 MB</span><button class="mini-btn" data-open="Local\DingTalk_133"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
+            <div class="ag-row"><span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="ag-path"><code>Local\DingTalk_108</code><span class="ag-sub">最近写入 2025-09-23</span></span><span class="ag-row-size">58 MB</span><button class="mini-btn" data-open="Local\DingTalk_108"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
+            <div class="ag-row"><span class="lock-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></span><span class="ag-path"><code>Local\DingTalk</code><span class="ag-sub">最近写入 2026-12-22</span></span><span class="ag-row-size">76 MB</span><button class="mini-btn" data-open="Local\DingTalk"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button></div>
+          </div>
+        </div>
+
+        <!-- JetBrains -->
+        <div class="app-group" data-cat="inuse" data-search="jetbrains idea pycharm">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="jetbrains"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">JetBrains（IDEA / PyCharm）</span><span class="pill-sm pill-cyan">在用软件 · 找到安装记录</span></span>
+              <span class="ag-line2">Local\JetBrains、Roaming\JetBrains · 2 个目录</span>
+            </button>
+            <span class="ag-size">0.99 GB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note warn">⚠ 软件还在用：删了会重置 IDE 配置/索引；要清缓存建议用 IDE 自带的清理或只删 cache 子目录。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="jetbrains" data-id="app-jetbrains-local" data-kind="appdata" data-risk="inuse" data-size="525.0" data-name="JetBrains" data-path="Local\JetBrains"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Local\JetBrains</code><span class="ag-sub">最近写入 2026-12-20</span></span>
+              <span class="ag-row-size">525 MB</span>
+              <button class="mini-btn" data-open="Local\JetBrains"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="jetbrains" data-id="app-jetbrains-roaming" data-kind="appdata" data-risk="inuse" data-size="489.5" data-name="JetBrains" data-path="Roaming\JetBrains"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Roaming\JetBrains</code><span class="ag-sub">最近写入 2026-12-23</span></span>
+              <span class="ag-row-size">490 MB</span>
+              <button class="mini-btn" data-open="Roaming\JetBrains"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- OpenAI (residue) -->
+        <div class="app-group open" data-cat="residue" data-search="openai codex">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="openai"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">OpenAI（Codex）</span><span class="pill-sm pill-warn">未找到安装记录</span></span>
+              <span class="ag-line2">Local\OpenAI · 1 个目录</span>
+            </button>
+            <span class="ag-size">783 MB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note">未找到安装记录，不代表一定已卸载（可能是绿色版或跨系统留存）；拿不准先打开看看，或干脆别勾。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="openai" data-id="app-openai-local" data-kind="appdata" data-risk="" data-size="802.2" data-name="OpenAI（Codex）" data-path="Local\OpenAI"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Local\OpenAI</code><span class="ag-sub">最近写入 2026-05-28</span></span>
+              <span class="ag-row-size">783 MB</span>
+              <button class="mini-btn" data-open="Local\OpenAI"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- opencode desktop (residue) -->
+        <div class="app-group" data-cat="residue" data-search="opencode ai.opencode.desktop">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="opencode"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">opencode 桌面端</span><span class="pill-sm pill-warn">未找到安装记录</span></span>
+              <span class="ag-line2">Roaming\ai.opencode.desktop · 1 个目录</span>
+            </button>
+            <span class="ag-size">277 MB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note">未找到安装记录，不代表一定已卸载；可能是卸载后留下的数据，里面也可能有任务记录/登录态。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="opencode" data-id="app-opencode-desktop" data-kind="appdata" data-risk="" data-size="277.3" data-name="opencode 桌面端" data-path="Roaming\ai.opencode.desktop"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Roaming\ai.opencode.desktop</code><span class="ag-sub">最近写入 2026-10-18</span></span>
+              <span class="ag-row-size">277 MB</span>
+              <button class="mini-btn" data-open="Roaming\ai.opencode.desktop"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- electron (residue) -->
+        <div class="app-group" data-cat="residue" data-search="electron">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="electron"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">Electron（开发缓存）</span><span class="pill-sm pill-warn">未找到安装记录</span></span>
+              <span class="ag-line2">Local\electron · 1 个目录</span>
+            </button>
+            <span class="ag-size">243 MB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note">未找到安装记录，不代表一定已卸载；可能是开发工具留下的缓存，删前先打开确认。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="electron" data-id="app-electron" data-kind="appdata" data-risk="" data-size="248.9" data-name="Electron（开发缓存）" data-path="Local\electron"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Local\electron</code><span class="ag-sub">最近写入 2026-05-23</span></span>
+              <span class="ag-row-size">243 MB</span>
+              <button class="mini-btn" data-open="Local\electron"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 其他在用软件（简略） -->
+        <div class="app-group" data-cat="inuse" data-search="通义千问 输入法 qianwenime 暴喵花 baomihua synology">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="others"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">其他在用软件（千问输入法、暴喵花、群晖等）</span><span class="pill-sm pill-cyan">在用软件 · 找到安装记录</span></span>
+              <span class="ag-line2">Local\QianwenIME 等 · 节选 3 个目录</span>
+            </button>
+            <span class="ag-size">1.86 GB</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note warn">⚠ 软件还在用：删了会重置配置/缓存；拿不准先打开看看。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="others" data-id="app-qianwenime" data-kind="appdata" data-risk="inuse" data-size="766.6" data-name="通义千问输入法" data-path="Local\QianwenIME"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Local\QianwenIME</code><span class="ag-sub">最近写入 2026-12-29</span></span>
+              <span class="ag-row-size">749 MB</span>
+              <button class="mini-btn" data-open="Local\QianwenIME"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="others" data-id="app-baomihua" data-kind="appdata" data-risk="inuse" data-size="680.3" data-name="暴喵花" data-path="Local\BaoMiHua"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Local\BaoMiHua</code><span class="ag-sub">最近写入 2026-12-18</span></span>
+              <span class="ag-row-size">664 MB</span>
+              <button class="mini-btn" data-open="Local\BaoMiHua"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="others" data-id="app-synologydrive" data-kind="appdata" data-risk="inuse" data-size="455.3" data-name="SynologyDrive" data-path="Local\SynologyDrive"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Local\SynologyDrive</code><span class="ag-sub">最近写入 2026-12-29</span></span>
+              <span class="ag-row-size">445 MB</span>
+              <button class="mini-btn" data-open="Local\SynologyDrive"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="cleaning-bar s-cleaning" style="display:none">
+      <span class="spinner"></span>
+      正在清理所选的项目（永久删除，被占用会跳过）……已用时 2 秒
+    </div>
+
+    <div class="foot">
+      <div class="foot-l">
+        <div class="sum" id="foot-sum">勾选你要清理的项（默认都不勾）</div>
+        <div class="trust">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+          <span>只列事实，不判断“已卸载”；删除不进回收站，拿不准先点开目录看看。</span>
+        </div>
+      </div>
+      <button class="btn-danger-soft" id="btn-clean" disabled>清理所选…</button>
+    </div>
+  </div>
+</div>
+
+<!-- 确认弹窗 -->
+<div class="overlay s s-confirm">
+  <div class="modal narrow" role="dialog" aria-modal="true">
+    <div class="cf-head">
+      <span class="cf-ico danger">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L2.6 17.1A2 2 0 0 0 4.3 20h15.4a2 2 0 0 0 1.7-2.9L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+      </span>
+      <div>
+        <div class="cf-title" id="cf-title">确认永久删除所选的 3 项？</div>
+        <div class="cf-sub">共 <b id="cf-size">2.88 GB</b> · 不进回收站，删了找不回来</div>
+      </div>
+    </div>
+    <div class="cf-list" id="cf-list"></div>
+    <div id="cf-warns"></div>
+    <div class="cf-note">如果你不确定，先取消并点开目录看看；拿不准就别勾。删除后不会自动备份。</div>
+    <div class="m-actions">
+      <button class="btn-ghost" type="button" id="cf-cancel">先不删（再想想）</button>
+      <button class="btn-danger" type="button">我已确认，永久删除</button>
+    </div>
+  </div>
+</div>
+
+<!-- 完成弹窗 -->
+<div class="overlay s s-done">
+  <div class="modal center" role="dialog" aria-modal="true">
+    <div class="done-ico">
+      <svg width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/></svg>
+    </div>
+    <div class="done-title">已清理所选的项目</div>
+    <div class="done-sub">本次释放</div>
+    <div class="done-big" id="done-big">2.88 GB</div>
+    <div class="done-note" id="done-note">删除 3 项 · 跳过 0 个被占用的目录</div>
+    <div class="pill">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.5 8-10V5l-8-3-8 3v7c0 6.5 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>
+      历史累计已释放 <b>2.46 GB</b>
+    </div>
+    <button class="done-btn" type="button">好的，收下了</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+/* ===== 工具函数 ===== */
+const fmtMB = mb => mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : Math.round(mb) + ' MB';
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+let toastTimer = null;
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg; el.classList.add('show');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+/* ===== 选中状态 ===== */
+const SEL = new Map(); // id -> {size, name, path, kind, risk}
+const pickEls = () => $$('.pick');
+
+function syncGroupChecks() {
+  $$('.gpick').forEach(g => {
+    const group = g.dataset.group;
+    const picks = $$('.pick').filter(p => p.dataset.group === group);
+    const checked = picks.filter(p => p.checked).length;
+    g.checked = picks.length > 0 && checked === picks.length;
+    g.indeterminate = checked > 0 && checked < picks.length;
+  });
+}
+function syncItemsVisual() {
+  $$('.pick').forEach(p => {
+    const card = p.closest('.item');
+    if (card) card.classList.toggle('on', p.checked);
+    const row = p.closest('.ag-row');
+    if (row) row.classList.toggle('on', p.checked);
+    const chk = p.closest('.check');
+  });
+}
+function refreshSelection() {
+  SEL.clear();
+  pickEls().forEach(p => {
+    if (p.checked) SEL.set(p.dataset.id, {
+      size: parseFloat(p.dataset.size), name: p.dataset.name, path: p.dataset.path,
+      kind: p.dataset.kind, risk: p.dataset.risk || ''
+    });
+  });
+  syncItemsVisual();
+  syncGroupChecks();
+  renderFooter();
+  // 同步本组 / 全选当前 按钮文案
+  $$('.bulk-link[data-bulk]').forEach(b => {
+    const kind = b.dataset.bulk;
+    const picks = $$('.pick').filter(p => p.dataset.kind === kind);
+    const all = picks.length > 0 && picks.every(p => p.checked);
+    b.textContent = all ? '取消本组' : `全选本组`;
+  });
+  const adBulk = $('#ad-bulk');
+  if (adBulk) {
+    const visible = $$('.app-group').filter(g => g.style.display !== 'none')
+      .flatMap(g => $$('.pick', g));
+    const all = visible.length > 0 && visible.every(p => p.checked);
+    adBulk.textContent = all ? '取消全选' : '全选当前';
+  }
+  fillConfirmAndDone();
+}
+function renderFooter() {
+  const sumEl = $('#foot-sum');
+  const btn = $('#btn-clean');
+  const items = [...SEL.values()];
+  const total = items.reduce((s, x) => s + x.size, 0);
+  if (!items.length) {
+    sumEl.innerHTML = '勾选你要清理的项（默认都不勾）';
+    btn.disabled = true;
+    btn.textContent = '清理所选…';
+    return;
+  }
+  sumEl.innerHTML = `已选 <b>${items.length}</b> 项 · <b>${fmtMB(total)}</b>
+    <button class="clr" id="btn-clear-sel" type="button">清空选择</button>`;
+  btn.disabled = false;
+  btn.textContent = `清理所选…（${items.length}）`;
+  const clr = $('#btn-clear-sel');
+  if (clr) clr.addEventListener('click', () => {
+    pickEls().forEach(p => p.checked = false);
+    $$('.gpick').forEach(g => { g.checked = false; g.indeterminate = false; });
+    refreshSelection();
+  });
+}
+function fillConfirmAndDone() {
+  const items = [...SEL.values()];
+  const total = items.reduce((s, x) => s + x.size, 0);
+  const title = $('#cf-title'), size = $('#cf-size'), list = $('#cf-list'), warns = $('#cf-warns');
+  if (title) title.textContent = `确认永久删除所选的 ${items.length} 项？`;
+  if (size) size.textContent = fmtMB(total);
+  if (list) list.innerHTML = items.map(it =>
+    `<div class="cf-row"><code>${it.path}</code><span>${fmtMB(it.size)}</span></div>`).join('');
+  if (warns) {
+    const blocks = [];
+    const dataCount = items.filter(x => x.kind === 'data' || x.risk === 'history').length;
+    const riskSkills = items.filter(x => x.risk === 'skills').length;
+    const riskProfile = items.filter(x => x.risk === 'profile').length;
+    const inuse = items.filter(x => x.risk === 'inuse').length;
+    const cacheCount = items.filter(x => x.kind === 'cache').length;
+    if (dataCount) blocks.push(`<div class="cf-warn">⚠ 含 <b>任务 / 历史数据 ${dataCount} 项</b> —— 删了原历史任务 / 会话就找不回来了。</div>`);
+    if (riskSkills) blocks.push(`<div class="cf-warn">⚠ 含 <b>自写 skills 风险 ${riskSkills} 项</b> —— 删前请确认里面没有你自己写的技能。</div>`);
+    if (riskProfile) blocks.push(`<div class="cf-warn">⚠ 含 <b>登录态风险 ${riskProfile} 项</b> —— 删了可能要重新登录。</div>`);
+    if (inuse) blocks.push(`<div class="cf-warn">⚠ 含 <b>在用软件数据 ${inuse} 项</b> —— 删了会重置软件配置 / 登录状态。</div>`);
+    if (cacheCount) blocks.push(`<div class="cf-note" style="margin-top:8px;background:var(--color-bg)">其中可再生缓存 ${cacheCount} 项：删了下次用到时会按需重新下载。</div>`);
+    warns.innerHTML = blocks.join('');
+  }
+  const doneBig = $('#done-big'), doneNote = $('#done-note');
+  if (doneBig) doneBig.textContent = fmtMB(total);
+  if (doneNote) doneNote.textContent = `删除 ${items.length} 项 · 跳过 0 个被占用的目录`;
+}
+
+/* ===== 复选框事件 ===== */
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.classList.contains('pick')) {
+    refreshSelection();
+  } else if (t.classList.contains('gpick')) {
+    const group = t.dataset.group;
+    $$('.pick').forEach(p => { if (p.dataset.group === group) p.checked = t.checked; });
+    refreshSelection();
+  }
+});
+/* 本组全选 / 取消 */
+$$('.bulk-link[data-bulk]').forEach(b => b.addEventListener('click', () => {
+  const kind = b.dataset.bulk;
+  const picks = $$('.pick').filter(p => p.dataset.kind === kind);
+  const all = picks.every(p => p.checked);
+  picks.forEach(p => p.checked = !all);
+  refreshSelection();
+}));
+/* AppData 全选当前（受筛选可见项限制） */
+$('#ad-bulk').addEventListener('click', () => {
+  const visibleGroups = $$('.app-group').filter(g => g.style.display !== 'none');
+  const picks = visibleGroups.flatMap(g => $$('.pick', g));
+  const all = picks.length > 0 && picks.every(p => p.checked);
+  picks.forEach(p => p.checked = !all);
+  refreshSelection();
+});
+
+/* 展开/收起 */
+document.addEventListener('click', e => {
+  const ti = e.target.closest('[data-toggle-item]');
+  if (ti) { ti.closest('.item').classList.toggle('open'); return; }
+  const tg = e.target.closest('[data-toggle-group]');
+  if (tg) { tg.closest('.app-group').classList.toggle('open'); return; }
+  const op = e.target.closest('[data-open]');
+  if (op) { toast('设计稿演示：在资源管理器中打开 ' + op.dataset.open); }
+});
+$$('.ag-head .chev').forEach(c => c.addEventListener('click', () => c.closest('.app-group').classList.toggle('open')));
+
+/* Tab 切换 */
+function setTab(tab) {
+  document.body.dataset.tab = tab;
+  $$('.tab').forEach(b => b.classList.toggle('on', b.dataset.tabbtn === tab));
+}
+$$('.tab').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tabbtn)));
+
+/* 筛选 / 搜索（仅对 mock 展示的节选分组生效） */
+let curFilter = 'all';
+function applyFilter() {
+  const q = ($('#ad-search').value || '').trim().toLowerCase();
+  $$('.app-group').forEach(g => {
+    const catOk = curFilter === 'all' || g.dataset.cat === curFilter;
+    const text = ((g.dataset.search || '') + ' ' + g.textContent).toLowerCase();
+    g.style.display = catOk && (!q || text.includes(q)) ? '' : 'none';
+  });
+  refreshSelection();
+}
+$$('.fchip').forEach(c => c.addEventListener('click', () => {
+  curFilter = c.dataset.f;
+  $$('.fchip').forEach(x => x.classList.toggle('on', x === c));
+  applyFilter();
+}));
+$('#ad-search').addEventListener('input', applyFilter);
+
+/* 预览工具条状态 */
+const stateBtns = $$('.mockbar button[data-st]');
+function applyState(st) {
+  document.body.dataset.state = st;
+  stateBtns.forEach(x => x.classList.toggle('on', x.dataset.st === st));
+  if (st === 'tabA') setTab('a');
+  if (st === 'tabB') setTab('b');
+  if (st === 'confirm' || st === 'done' || st === 'cleaning') {
+    if (SEL.size === 0) {
+      ['tool-opencode-cache', 'tool-puppeteer', 'tool-opencode-data'].forEach(id => {
+        const el = pickEls().find(p => p.dataset.id === id);
+        if (el) el.checked = true;
+      });
+      refreshSelection();
+    }
+  }
+}
+stateBtns.forEach(b => b.addEventListener('click', () => applyState(b.dataset.st)));
+
+/* 清理按钮：进入确认态；确认/取消按钮演示 */
+$('#btn-clean').addEventListener('click', () => applyState('confirm'));
+$('#cf-cancel').addEventListener('click', () => applyState(document.body.dataset.tab === 'b' ? 'tabB' : 'tabA'));
+
+/* 主题 */
+const themeBtn = $('#btn-theme');
+themeBtn.addEventListener('click', () => {
+  const dark = document.documentElement.dataset.theme !== 'dark';
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+  themeBtn.textContent = dark ? '浅色' : '深色';
+});
+
+const params = new URLSearchParams(location.search);
+if (params.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
+if (params.get('state')) applyState(params.get('state'));
+refreshSelection();
+</script>
+</body>
+</html>

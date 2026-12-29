@@ -6,6 +6,7 @@ mod bloatware;
 mod cache;
 mod cleanup;
 mod collector;
+mod conda_env;
 pub mod icon;
 pub mod knowledge;
 mod large_files;
@@ -13,6 +14,7 @@ mod memory;
 pub mod mft_scan;
 mod models;
 mod ppt_tmp;
+mod residue;
 pub mod scan;
 mod space_cache;
 mod startup;
@@ -233,6 +235,62 @@ async fn clean_powerpoint_tmp(
 ) -> Result<ppt_tmp::PptTmpCleanReport, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let r = ppt_tmp::clean(&names)?;
+        if r.freed > 0 {
+            stats::record(&app, r.freed);
+        }
+        Ok(r)
+    })
+    .await
+    .map_err(|e| format!("清理任务失败：{}", e))?
+}
+
+/// 高级 · conda 环境总览：只读扫描本机 conda 环境与 pkgs 包缓存（不改任何东西）。
+#[tauri::command]
+async fn scan_conda_envs() -> Result<conda_env::CondaEnvScan, String> {
+    tauri::async_runtime::spawn_blocking(conda_env::scan)
+        .await
+        .map_err(|e| format!("扫描 conda 环境失败：{}", e))
+}
+
+/// 高级 · conda 包缓存清理：只运行 conda 官方 `conda clean --all`（后台执行，不弹黑窗）。
+#[tauri::command]
+async fn clean_conda_pkgs(app: tauri::AppHandle) -> Result<conda_env::CondaCleanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = conda_env::clean()?;
+        if r.freed > 0 {
+            stats::record(&app, r.freed);
+        }
+        Ok(r)
+    })
+    .await
+    .map_err(|e| format!("清理 conda 包缓存失败：{}", e))?
+}
+
+/// 高级 · 工具残留：只读盘点固定清单内的工具缓存 / 数据目录（只返回存在的目录）。
+#[tauri::command]
+async fn scan_tool_residue() -> Result<residue::ToolResidueScan, String> {
+    tauri::async_runtime::spawn_blocking(residue::scan_tool_residue)
+        .await
+        .map_err(|e| format!("扫描工具残留失败：{}", e))
+}
+
+/// 高级 · AppData 盘点：只读统计 Local / Roaming 顶层 ≥10 MB 的软件目录（只列事实）。
+#[tauri::command]
+async fn scan_appdata_inventory() -> Result<residue::AppDataInventory, String> {
+    tauri::async_runtime::spawn_blocking(residue::scan_appdata_inventory)
+        .await
+        .map_err(|e| format!("盘点 AppData 目录失败：{}", e))
+}
+
+/// 高级 · 软件残留清理：只接受前端传来的 id（工具 catalog id / AppData 根+目录名），
+/// 路径由后端按固定清单与安全规则重解析校验后再整目录删除。
+#[tauri::command]
+async fn clean_residue_items(
+    app: tauri::AppHandle,
+    ids: Vec<String>,
+) -> Result<residue::ResidueCleanReport, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let r = residue::clean_items(&ids)?;
         if r.freed > 0 {
             stats::record(&app, r.freed);
         }
@@ -563,6 +621,11 @@ pub fn run() {
         scan_powerpoint_tmp,
         export_powerpoint_tmp,
         clean_powerpoint_tmp,
+        scan_conda_envs,
+        clean_conda_pkgs,
+        scan_tool_residue,
+        scan_appdata_inventory,
+        clean_residue_items,
         check_update_pending,
         run_deep_analyze,
         cancel_deep_analyze,
@@ -611,6 +674,11 @@ pub fn run() {
         scan_powerpoint_tmp,
         export_powerpoint_tmp,
         clean_powerpoint_tmp,
+        scan_conda_envs,
+        clean_conda_pkgs,
+        scan_tool_residue,
+        scan_appdata_inventory,
+        clean_residue_items,
         check_update_pending,
         run_deep_analyze,
         cancel_deep_analyze,
