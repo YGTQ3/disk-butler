@@ -10,8 +10,11 @@ use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
-/// AppData 盘点只收录 ≥ 10 MB 的顶层目录。
+/// AppData 盘点只收录 ≥ 10 MB 的顶层目录（另加：整根空壳根，见下）。
 const MIN_APPDATA_BYTES: u64 = 10 * 1024 * 1024;
+
+/// 整根空壳根（0 文件）的年龄门槛：最后修改满 7 天才收录（docs/42 评估结论）。
+const EMPTY_ROOT_MIN_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 
 /// 校验失败统一提示（任一 id 非法或已不存在 → 整体拒绝、不删任何东西）。
 const RESCAN_MSG: &str = "所选项目已不存在或已变化，请重新扫描";
@@ -54,12 +57,15 @@ pub struct AppDataDirInfo {
     pub path: String,
     pub rel_path: String,
     pub size_bytes: u64,
+    pub file_count: u64,
     pub last_write: u64,
     pub software_key: String,
     pub software: String,
     pub category: String,
     pub locked_reason: String,
     pub install_record: String,
+    /// "normal"（≥10MB 常规目录）或 "empty"（整根空壳：0 文件、满 ≥7 天、过保护名单/属性检查）
+    pub root_state: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -224,37 +230,52 @@ fn is_reparse_or_symlink(md: &std::fs::Metadata) -> bool {
     md.file_type().is_symlink()
 }
 
-/// 递归统计目录：返回 (文件总字节数, 目录内最新文件 mtime Unix 秒；无文件则回退目录 mtime)。
-/// 跳过符号链接/联接点，读不到的条目直接跳过。
-fn walk_stats(root: &Path) -> (u64, u64) {
+/// 递归统计目录：返回 (文件总字节数, 目录内最新文件 mtime Unix 秒；无文件则回退目录 mtime, 文件数, 是否完整读完)。
+/// 跳过符号链接/联接点；读不到的分支会跳过并把「完整」置 false（空壳判定据此宁漏报不误报）。
+fn walk_stats(root: &Path) -> (u64, u64, u64, bool) {
     let mut size = 0u64;
     let mut last = 0u64;
+    let mut files = 0u64;
+    let mut complete = true;
     let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(read) = std::fs::read_dir(&dir) else {
+            complete = false;
             continue;
         };
-        for e in read.flatten() {
-            let Ok(ft) = e.file_type() else { continue };
+        for e in read {
+            let Ok(e) = e else {
+                complete = false;
+                continue;
+            };
+            let Ok(ft) = e.file_type() else {
+                complete = false;
+                continue;
+            };
             if ft.is_symlink() {
                 continue;
             }
             if ft.is_dir() {
                 match e.metadata() {
                     Ok(md) if !is_reparse_or_symlink(&md) => stack.push(e.path()),
-                    _ => {}
+                    Ok(_) => {}
+                    Err(_) => complete = false,
                 }
             } else if ft.is_file() {
-                if let Ok(md) = e.metadata() {
-                    if is_reparse_or_symlink(&md) {
-                        continue;
-                    }
-                    size = size.saturating_add(md.len());
-                    if let Some(t) = mtime_secs(&md) {
-                        if t > last {
-                            last = t;
+                match e.metadata() {
+                    Ok(md) => {
+                        if is_reparse_or_symlink(&md) {
+                            continue;
+                        }
+                        size = size.saturating_add(md.len());
+                        files = files.saturating_add(1);
+                        if let Some(t) = mtime_secs(&md) {
+                            if t > last {
+                                last = t;
+                            }
                         }
                     }
+                    Err(_) => complete = false,
                 }
             }
         }
@@ -262,7 +283,14 @@ fn walk_stats(root: &Path) -> (u64, u64) {
     if last == 0 {
         last = dir_mtime_secs(root);
     }
-    (size, last)
+    (size, last, files, complete)
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 // ---------- Tab A 工具残留 ----------
@@ -289,7 +317,7 @@ fn scan_tool_residue_in(profile: &Path) -> ToolResidueScan {
         if !md.is_dir() || md.file_type().is_symlink() {
             continue;
         }
-        let (size_bytes, last_write) = walk_stats(&path);
+        let (size_bytes, last_write, _file_count, _) = walk_stats(&path);
         items.push(ToolResidueItem {
             id: spec.id.to_string(),
             group: spec.group.to_string(),
@@ -360,6 +388,73 @@ fn locked_reason_for(name: &str) -> Option<&'static str> {
         return Some("system");
     }
     None
+}
+
+// ---------- 整根空壳根（候选20 · 并入 AppData 盘点） ----------
+
+/// 整根空壳根的保护名单（不收录、不提供删除）：程序更新器占位、Playwright 内核占位、系统/开发工具占位等
+/// （docs/42 评估结论；本机实测空壳 Top 全是这些「故意的空目录」）。
+fn is_protected_empty_root(name: &str) -> bool {
+    let low = name.to_lowercase();
+    low.ends_with("updater")
+        || low.starts_with("ms-playwright")
+        || matches!(
+            low.as_str(),
+            "virtualstore"
+                | "deployment"
+                | "apps"
+                | "upgrade"
+                | "symbols"
+                | "refsrcsymbols"
+                | "symbolsourcesymbols"
+                | "crashpad"
+        )
+}
+
+/// 含 只读 / 隐藏 / 系统 / 不参与索引 属性的目录：按评估结论不进空壳根。
+#[cfg(windows)]
+fn has_protected_dir_attrs(md: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_READONLY: u32 = 0x1;
+    const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+    const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+    const FILE_ATTRIBUTE_NOT_CONTENT_INDEXED: u32 = 0x2000;
+    (md.file_attributes()
+        & (FILE_ATTRIBUTE_READONLY
+            | FILE_ATTRIBUTE_HIDDEN
+            | FILE_ATTRIBUTE_SYSTEM
+            | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED))
+        != 0
+}
+
+#[cfg(not(windows))]
+fn has_protected_dir_attrs(_md: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// 整根空壳根收录判定：0 文件且完整读完 + 不在保护名单 + 无受保护属性 + 最后修改满 ≥7 天。
+/// `complete=false`（有子目录读不到）时宁漏报不误报，不算空壳。
+fn empty_root_eligible(
+    name: &str,
+    path: &Path,
+    file_count: u64,
+    complete: bool,
+    last_write: u64,
+    now: u64,
+) -> bool {
+    if !complete || file_count != 0 || last_write == 0 || is_protected_empty_root(name) {
+        return false;
+    }
+    if now.saturating_sub(last_write) < EMPTY_ROOT_MIN_AGE_SECS {
+        return false;
+    }
+    let Ok(md) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !md.is_dir() || is_reparse_or_symlink(&md) || has_protected_dir_attrs(&md) {
+        return false;
+    }
+    true
 }
 
 /// 常见软件别名表：目录名 → (software_key, 显示名)；未命中时 key=目录名小写去符号、显示名=原目录名。
@@ -500,6 +595,15 @@ fn scan_appdata_with(
     min_bytes: u64,
     records: &[(String, String)],
 ) -> AppDataInventory {
+    scan_appdata_with_now(roots, min_bytes, records, now_secs())
+}
+
+fn scan_appdata_with_now(
+    roots: &[(&'static str, PathBuf)],
+    min_bytes: u64,
+    records: &[(String, String)],
+    now: u64,
+) -> AppDataInventory {
     let mut candidates: Vec<(&'static str, String, PathBuf)> = Vec::new();
     for (label, root) in roots.iter() {
         let label: &'static str = *label;
@@ -527,10 +631,12 @@ fn scan_appdata_with(
     let mut dirs: Vec<AppDataDirInfo> = candidates
         .into_par_iter()
         .filter_map(|(label, name, path)| {
-            let (size_bytes, last_write) = walk_stats(&path);
-            if size_bytes < min_bytes {
+            let (size_bytes, last_write, file_count, complete) = walk_stats(&path);
+            let empty = empty_root_eligible(&name, &path, file_count, complete, last_write, now);
+            if !empty && size_bytes < min_bytes {
                 return None;
             }
+            let root_state = if empty { "empty" } else { "normal" }.to_string();
             let (software_key, software) = software_alias(&name);
             let found = matches_installed(&software_key, &name, records);
             let install_record = if found { "found" } else { "not_found" }.to_string();
@@ -545,12 +651,14 @@ fn scan_appdata_with(
                 path: path.to_string_lossy().to_string(),
                 name,
                 size_bytes,
+                file_count,
                 last_write,
                 software_key,
                 software,
                 category,
                 locked_reason,
                 install_record,
+                root_state,
             })
         })
         .collect();
@@ -597,9 +705,18 @@ fn is_safe_appdata_name(name: &str) -> bool {
         })
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum TargetKind {
+    /// 常规工具 / AppData 目录：整目录删除
+    RemoveAll,
+    /// 整根空壳根：只逐级 remove_dir，绝不删除任何文件
+    EmptyRoot,
+}
+
 struct ResolvedTarget {
     path: PathBuf,
     display: String,
+    kind: TargetKind,
 }
 
 fn resolve_tool_id(catalog_id: &str, profile: Option<&Path>) -> Option<(PathBuf, String)> {
@@ -666,16 +783,47 @@ fn resolve_id(
     }
 }
 
+/// 空壳根专用删除：自底向上逐个 `remove_dir`，任何文件 / 链接 / 重解析点都会让删除失败。
+/// 即使扫描后目录里冒出新内容，也绝不会被误删（天然并发兜底）。
+fn remove_empty_tree(dir: &Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        let ft = e.file_type()?;
+        if ft.is_symlink() {
+            return Err(std::io::Error::other("目录内出现链接"));
+        }
+        if !ft.is_dir() {
+            return Err(std::io::Error::other("目录内出现文件"));
+        }
+        let md = std::fs::symlink_metadata(e.path())?;
+        if is_reparse_or_symlink(&md) {
+            return Err(std::io::Error::other("目录内出现链接"));
+        }
+        remove_empty_tree(&e.path())?;
+    }
+    std::fs::remove_dir(dir)
+}
+
 fn clean_items_in(
     ids: &[String],
     profile: Option<&Path>,
     local: Option<&Path>,
     roaming: Option<&Path>,
 ) -> Result<ResidueCleanReport, String> {
+    clean_items_in_now(ids, profile, local, roaming, now_secs())
+}
+
+fn clean_items_in_now(
+    ids: &[String],
+    profile: Option<&Path>,
+    local: Option<&Path>,
+    roaming: Option<&Path>,
+    now: u64,
+) -> Result<ResidueCleanReport, String> {
     if ids.is_empty() {
         return Err("没有选中任何项目".to_string());
     }
-    // 先去重并全部校验：任一非法/不存在 → 整体拒绝，不删任何东西
+    // 先去重并全部校验：任一非法/不存在/已变化 → 整体拒绝，不删任何东西
     let mut seen: Vec<&str> = Vec::new();
     let mut targets: Vec<ResolvedTarget> = Vec::new();
     for id in ids {
@@ -686,10 +834,30 @@ fn clean_items_in(
         let Some((path, display)) = resolve_id(id, profile, local, roaming) else {
             return Err(RESCAN_MSG.to_string());
         };
-        targets.push(ResolvedTarget { path, display });
+        let kind = if let Some(rest) = id.strip_prefix("appdata:") {
+            let Some((_root_label, name)) = rest.split_once(':') else {
+                return Err(RESCAN_MSG.to_string());
+            };
+            let (size_bytes, last_write, file_count, complete) = walk_stats(&path);
+            if file_count == 0 {
+                // 空壳根：当场重扫确认仍符合收录条件（0 文件、完整读完、过保护/属性、满 7 天）
+                if !empty_root_eligible(name, &path, file_count, complete, last_write, now) {
+                    return Err(RESCAN_MSG.to_string());
+                }
+                TargetKind::EmptyRoot
+            } else if size_bytes >= MIN_APPDATA_BYTES {
+                TargetKind::RemoveAll
+            } else {
+                // 既不是 ≥10MB 常规目录、也不是合规空壳根 → 不再符合盘点收录条件
+                return Err(RESCAN_MSG.to_string());
+            }
+        } else {
+            TargetKind::RemoveAll
+        };
+        targets.push(ResolvedTarget { path, display, kind });
     }
 
-    // 逐个删除（整目录删除，不进回收站；被占用跳过并记人话错误）
+    // 逐个删除（不进回收站；被占用/已变化跳过并记人话错误）
     let mut report = ResidueCleanReport {
         removed: 0,
         freed: 0,
@@ -697,17 +865,32 @@ fn clean_items_in(
         errors: Vec::new(),
     };
     for t in targets {
-        let before = walk_stats(&t.path).0;
-        match std::fs::remove_dir_all(&t.path) {
-            Ok(_) => {
-                report.removed += 1;
-                report.freed = report.freed.saturating_add(before);
-            }
-            Err(e) => {
-                report.skipped += 1;
-                report
-                    .errors
-                    .push(format!("{}：删除失败（可能正被占用：{}）", t.display, e));
+        match t.kind {
+            TargetKind::EmptyRoot => match remove_empty_tree(&t.path) {
+                Ok(_) => {
+                    report.removed += 1;
+                }
+                Err(e) => {
+                    report.skipped += 1;
+                    report
+                        .errors
+                        .push(format!("{}：已变化或不再为空（已跳过：{}）", t.display, e));
+                }
+            },
+            TargetKind::RemoveAll => {
+                let before = walk_stats(&t.path).0;
+                match std::fs::remove_dir_all(&t.path) {
+                    Ok(_) => {
+                        report.removed += 1;
+                        report.freed = report.freed.saturating_add(before);
+                    }
+                    Err(e) => {
+                        report.skipped += 1;
+                        report
+                            .errors
+                            .push(format!("{}：删除失败（可能正被占用：{}）", t.display, e));
+                    }
+                }
             }
         }
     }
@@ -954,7 +1137,7 @@ mod tests {
         std::fs::create_dir_all(local.join("GoodDir").join("sub")).unwrap();
         std::fs::write(
             local.join("GoodDir").join("sub").join("b.bin"),
-            vec![0u8; 40],
+            vec![0u8; 10 * 1024 * 1024],
         )
         .unwrap();
         std::fs::create_dir_all(local.join("KeepDir")).unwrap();
@@ -975,7 +1158,7 @@ mod tests {
         ];
         let r = clean_items_in(&ids, Some(&profile), Some(&local), Some(&roaming)).unwrap();
         assert_eq!(r.removed, 2);
-        assert_eq!(r.freed, 140);
+        assert_eq!(r.freed, 100 + 10 * 1024 * 1024);
         assert_eq!(r.skipped, 0);
         assert!(r.errors.is_empty());
         assert!(!profile.join(".cache").join("opencode").exists());
@@ -1045,13 +1228,196 @@ mod tests {
     #[test]
     fn scan_struct_serializes_camel_case() {
         let inv = AppDataInventory {
-            dirs: Vec::new(),
-            total_count: 0,
+            dirs: vec![AppDataDirInfo {
+                root: "Local".to_string(),
+                name: "EmptyShell".to_string(),
+                path: "C:\\X".to_string(),
+                rel_path: "Local\\EmptyShell".to_string(),
+                size_bytes: 0,
+                file_count: 0,
+                last_write: 0,
+                software_key: "emptyshell".to_string(),
+                software: "EmptyShell".to_string(),
+                category: "residue".to_string(),
+                locked_reason: String::new(),
+                install_record: "not_found".to_string(),
+                root_state: "empty".to_string(),
+            }],
+            total_count: 1,
             total_size: 0,
         };
         let json = serde_json::to_string(&inv).unwrap();
         assert!(json.contains("totalCount"));
         assert!(json.contains("totalSize"));
-        assert!(json.contains("\"dirs\":[]"));
+        assert!(json.contains("\"fileCount\":0"));
+        assert!(json.contains("\"rootState\":\"empty\""));
+    }
+
+    #[test]
+    fn empty_shell_roots_include_only_aged_unprotected_dirs() {
+        let base = unique_dir("emptyroot");
+        let local = base.join("local");
+        let roaming = base.join("roaming");
+        std::fs::create_dir_all(local.join("EmptyOld").join("nested")).unwrap();
+        std::fs::create_dir_all(local.join("Some-updater")).unwrap();
+        std::fs::create_dir_all(local.join("QuarkUpdater")).unwrap();
+        std::fs::create_dir_all(local.join("ms-playwright")).unwrap();
+        std::fs::create_dir_all(local.join("VirtualStore")).unwrap();
+        std::fs::create_dir_all(local.join("Deployment")).unwrap();
+        std::fs::create_dir_all(roaming.join("Lenovo")).unwrap();
+        std::fs::create_dir_all(local.join("SmallFiles")).unwrap();
+        std::fs::write(local.join("SmallFiles").join("a.txt"), b"x").unwrap();
+
+        let roots: Vec<(&'static str, PathBuf)> = vec![
+            ("Local", local.clone()),
+            ("Roaming", roaming.clone()),
+        ];
+        let now = now_secs();
+
+        // 刚创建的空壳根（<7 天）不收录
+        let fresh = scan_appdata_with_now(&roots, 8, &[], now);
+        assert!(fresh.dirs.is_empty());
+
+        // 8 天后：非保护空壳根（含嵌套空目录）收录；保护名单与非空小目录不收录
+        let later = now + EMPTY_ROOT_MIN_AGE_SECS + 60;
+        let aged = scan_appdata_with_now(&roots, 8, &[], later);
+        let names: Vec<&str> = aged.dirs.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(names, vec!["EmptyOld", "Lenovo"]);
+        for d in &aged.dirs {
+            assert_eq!(d.root_state, "empty");
+            assert_eq!(d.file_count, 0);
+            assert_eq!(d.size_bytes, 0);
+            assert!(!d.install_record.is_empty());
+        }
+        // 保护名单逐个确认
+        for n in [
+            "some-updater",
+            "quarkupdater",
+            "ms-playwright-go",
+            "virtualstore",
+            "deployment",
+            "apps",
+            "upgrade",
+            "symbols",
+            "refsrcsymbols",
+            "symbolsourcesymbols",
+            "crashpad",
+        ] {
+            assert!(is_protected_empty_root(n), "should protect {}", n);
+        }
+        assert!(!is_protected_empty_root("Lenovo"));
+        // 年龄门槛纯函数：刚改过 → 不收录；满 7 天 → 收录
+        let empty_path = local.join("EmptyOld");
+        assert!(!empty_root_eligible("EmptyOld", &empty_path, 0, true, now, now));
+        assert!(empty_root_eligible(
+            "EmptyOld",
+            &empty_path,
+            0,
+            true,
+            now - EMPTY_ROOT_MIN_AGE_SECS,
+            now
+        ));
+        // 不完整读取（有子目录读不到）→ 宁漏报不误报
+        assert!(!empty_root_eligible(
+            "EmptyOld",
+            &empty_path,
+            0,
+            false,
+            now - EMPTY_ROOT_MIN_AGE_SECS,
+            now
+        ));
+        // 有文件 → 不算空壳
+        assert!(!empty_root_eligible(
+            "EmptyOld",
+            &empty_path,
+            1,
+            true,
+            now - EMPTY_ROOT_MIN_AGE_SECS,
+            now
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn protected_dir_attrs_exclude_empty_root() {
+        let base = unique_dir("emptyattr");
+        let d = base.join("Ro");
+        std::fs::create_dir_all(&d).unwrap();
+        let mut perms = std::fs::metadata(&d).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&d, perms).unwrap();
+        let md = std::fs::symlink_metadata(&d).unwrap();
+        assert!(has_protected_dir_attrs(&md));
+        let now = now_secs();
+        assert!(!empty_root_eligible("Ro", &d, 0, true, now - EMPTY_ROOT_MIN_AGE_SECS, now));
+        let mut perms = std::fs::metadata(&d).unwrap().permissions();
+        perms.set_readonly(false);
+        std::fs::set_permissions(&d, perms).unwrap();
+        assert!(!has_protected_dir_attrs(&std::fs::symlink_metadata(&d).unwrap()));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn clean_empty_root_revalidates_and_never_deletes_files() {
+        let base = unique_dir("cleanempty");
+        let profile = base.join("profile");
+        let local = base.join("local");
+        let roaming = base.join("roaming");
+        std::fs::create_dir_all(local.join("EmptyOld").join("sub")).unwrap();
+        std::fs::create_dir_all(local.join("EmptyRecent")).unwrap();
+        std::fs::create_dir_all(local.join("SmallDir")).unwrap();
+        std::fs::write(local.join("SmallDir").join("a.txt"), b"keep").unwrap();
+        std::fs::create_dir_all(local.join("Mixed").join("sub")).unwrap();
+        std::fs::write(local.join("Mixed").join("sub").join("b.txt"), b"keep").unwrap();
+
+        let now = now_secs();
+        let later = now + EMPTY_ROOT_MIN_AGE_SECS + 60;
+
+        // 未满 7 天的空壳根拒绝清理
+        assert!(clean_items_in_now(
+            &["appdata:Local:EmptyRecent".to_string()],
+            Some(&profile),
+            Some(&local),
+            Some(&roaming),
+            now,
+        )
+        .is_err());
+        assert!(local.join("EmptyRecent").is_dir());
+
+        // 非空且 <10MB 的小目录不再符合收录条件 → 拒绝（即使传了 id）
+        assert!(clean_items_in_now(
+            &["appdata:Local:SmallDir".to_string()],
+            Some(&profile),
+            Some(&local),
+            Some(&roaming),
+            later,
+        )
+        .is_err());
+        assert!(local.join("SmallDir").join("a.txt").exists());
+
+        // 满 7 天的空壳根：逐级 remove_dir 成功，freed 为 0
+        let r = clean_items_in_now(
+            &["appdata:Local:EmptyOld".to_string()],
+            Some(&profile),
+            Some(&local),
+            Some(&roaming),
+            later,
+        )
+        .unwrap();
+        assert_eq!(r.removed, 1);
+        assert_eq!(r.freed, 0);
+        assert_eq!(r.skipped, 0);
+        assert!(!local.join("EmptyOld").exists());
+
+        // remove_empty_tree 自带并发兜底：目录内出现文件则失败且不删任何文件
+        assert!(remove_empty_tree(&local.join("Mixed")).is_err());
+        assert!(local.join("Mixed").join("sub").join("b.txt").exists());
+
+        // 空列表拒绝
+        assert!(
+            clean_items_in_now(&[], Some(&profile), Some(&local), Some(&roaming), later).is_err()
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

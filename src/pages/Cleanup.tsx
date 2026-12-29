@@ -118,12 +118,15 @@ interface AppDataDirInfo {
   /** 绝对路径（后端返回，用于打开位置） */
   path: string;
   sizeBytes: number;
+  fileCount: number;
   lastWrite: number;
   softwareKey: string;
   software: string;
   category: "in_use" | "residue" | "locked";
   lockedReason: "" | "chat" | "system";
   installRecord: "found" | "not_found";
+  /** "empty" = 整根空壳根（0 文件、满 ≥7 天、过保护名单） */
+  rootState: "normal" | "empty";
 }
 interface AppDataInventory {
   dirs: AppDataDirInfo[];
@@ -150,6 +153,7 @@ interface ResiduePickMeta {
   sizeBytes: number;
   kind: "cache" | "data" | "appdata";
   risk: "" | "skills" | "profile" | "history" | "inuse";
+  empty: boolean;
 }
 
 /** 清理 id 规则：工具项 = tool:${id}；AppData 目录 = appdata:${root}:${name} */
@@ -753,7 +757,7 @@ export default function Cleanup() {
   const [resError, setResError] = useState("");
   const [resRefreshing, setResRefreshing] = useState(false);
   const [adSearch, setAdSearch] = useState("");
-  const [adFilter, setAdFilter] = useState<"all" | "residue" | "in_use" | "locked">("all");
+  const [adFilter, setAdFilter] = useState<"all" | "residue" | "in_use" | "locked" | "empty">("all");
   const resModalBusy = resPhase === "cleaning";
 
   async function startResidueScan() {
@@ -884,17 +888,26 @@ export default function Cleanup() {
     const m = new Map<string, ResiduePickMeta>();
     for (const it of toolScan?.items ?? []) {
       const id = toolItemKey(it);
-      m.set(id, { id, label: it.displayPath, sizeBytes: it.sizeBytes, kind: it.group, risk: it.risk });
+      m.set(id, {
+        id,
+        label: it.displayPath,
+        sizeBytes: it.sizeBytes,
+        kind: it.group,
+        risk: it.risk,
+        empty: false,
+      });
     }
     for (const d of appInv?.dirs ?? []) {
       if (d.category === "locked") continue;
       const id = appDirKey(d);
+      const empty = d.rootState === "empty";
       m.set(id, {
         id,
         label: d.relPath,
         sizeBytes: d.sizeBytes,
         kind: "appdata",
-        risk: d.category === "in_use" ? "inuse" : "",
+        risk: d.category === "in_use" && !empty ? "inuse" : "",
+        empty,
       });
     }
     return m;
@@ -920,14 +933,16 @@ export default function Cleanup() {
     let profile = 0;
     let inuse = 0;
     let cache = 0;
+    let empty = 0;
     for (const m of residueSelected) {
       if (m.kind === "data" || m.risk === "history") data += 1;
       if (m.risk === "skills") skills += 1;
       if (m.risk === "profile") profile += 1;
       if (m.risk === "inuse") inuse += 1;
       if (m.kind === "cache") cache += 1;
+      if (m.empty) empty += 1;
     }
-    return { data, skills, profile, inuse, cache };
+    return { data, skills, profile, inuse, cache, empty };
   }, [residueSelected]);
 
   /** AppData 按软件分组（组内任一 locked 则整组 locked；否则任一 in_use 则 in_use；否则 residue） */
@@ -965,18 +980,28 @@ export default function Cleanup() {
   }, [appInv]);
 
   const appFilterCounts = useMemo(() => {
-    const counts = { all: 0, residue: 0, in_use: 0, locked: 0 };
+    const counts = { all: 0, residue: 0, in_use: 0, locked: 0, empty: 0 };
     for (const g of appDataGroups) {
       counts.all += g.dirs.length;
       counts[g.category] += g.dirs.length;
+      counts.empty += g.dirs.filter((d) => d.rootState === "empty").length;
     }
     return counts;
   }, [appDataGroups]);
 
+  const appEmptyCount = useMemo(
+    () => (appInv?.dirs ?? []).filter((d) => d.rootState === "empty").length,
+    [appInv],
+  );
+
   const visibleAppGroups = useMemo(() => {
     const q = adSearch.trim().toLowerCase();
     return appDataGroups.filter((g) => {
-      if (adFilter !== "all" && g.category !== adFilter) return false;
+      if (adFilter === "empty") {
+        if (!g.dirs.some((d) => d.rootState === "empty")) return false;
+      } else if (adFilter !== "all" && g.category !== adFilter) {
+        return false;
+      }
       if (!q) return true;
       const hay = [g.software, ...g.dirs.flatMap((d) => [d.name, d.relPath, d.path])].join(" ").toLowerCase();
       return hay.includes(q);
@@ -986,9 +1011,11 @@ export default function Cleanup() {
   const visibleSelectableAppIds = useMemo(
     () =>
       visibleAppGroups.flatMap((g) =>
-        g.dirs.filter((d) => d.category !== "locked").map((d) => appDirKey(d)),
+        g.dirs
+          .filter((d) => d.category !== "locked" && (adFilter !== "empty" || d.rootState === "empty"))
+          .map((d) => appDirKey(d)),
       ),
-    [visibleAppGroups],
+    [visibleAppGroups, adFilter],
   );
 
   const allVisibleAppSelected = useMemo(
@@ -1806,7 +1833,9 @@ export default function Cleanup() {
                       <b className="text-[var(--color-text-main)]">
                         {appInv.totalCount} 个目录 · {formatBytes(appInv.totalSize)}
                       </b>
-                      （按软件分组全部列出）
+                      {appEmptyCount > 0
+                        ? `（含整根空壳 ${appEmptyCount} 个，按软件分组全部列出）`
+                        : "（按软件分组全部列出）"}
                     </div>
                     <button
                       onClick={openResidueModal}
@@ -4255,6 +4284,7 @@ export default function Cleanup() {
                               ["residue", `未找到安装记录 ${appFilterCounts.residue}`],
                               ["in_use", `在用软件 ${appFilterCounts.in_use}`],
                               ["locked", `系统 / 聊天红线 ${appFilterCounts.locked}`],
+                              ["empty", `整根空壳 ${appFilterCounts.empty}`],
                             ] as const
                           ).map(([key, label]) => (
                             <button
@@ -4281,6 +4311,9 @@ export default function Cleanup() {
                         <div className="mb-2 mt-0.5 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
                           <b className="font-semibold text-[var(--color-text-main)]">全部显示</b>
                           、按软件分组（默认按占用从大到小）。「找到/未找到安装记录」只陈述扫描到的事实，不代表一定已卸载；系统与聊天数据（微信、QQ、钉钉…）不提供删除，请到软件内清理。
+                          <br />
+                          <b className="font-semibold text-[var(--color-text-main)]">整根空壳</b>
+                          （整棵目录 0 个文件、已 ≥7 天未动）的软件根目录也会列出并标注；删了不释放空间、只图整洁。程序更新器 / 系统占位的空目录已自动排除。
                         </div>
 
                         {visibleAppGroups.length === 0 ? (
@@ -4290,25 +4323,31 @@ export default function Cleanup() {
                         ) : (
                           visibleAppGroups.map((g) => {
                             const gOpen = resExpandedGroups.has(g.key);
-                            const selectable = g.dirs.filter((d) => d.category !== "locked");
+                            const shownDirs =
+                              adFilter === "empty" ? g.dirs.filter((d) => d.rootState === "empty") : g.dirs;
+                            const groupAllEmpty = g.dirs.length > 0 && g.dirs.every((d) => d.rootState === "empty");
+                            const selectable = shownDirs.filter((d) => d.category !== "locked");
                             const groupIds = selectable.map((d) => appDirKey(d));
                             const pickedCount = groupIds.filter((id) => resChecked.has(id)).length;
                             const allPicked = groupIds.length > 0 && pickedCount === groupIds.length;
                             const somePicked = pickedCount > 0 && pickedCount < groupIds.length;
+                            const shownSize = shownDirs.reduce((s, d) => s + d.sizeBytes, 0);
                             const noteText =
-                              g.category === "in_use"
-                                ? g.key === "jianyingpro"
-                                  ? "⚠ 剪映的数据目录很大，可能混着草稿/素材/缓存；草稿位置因版本而异，删前务必点开确认（草稿丢了找不回来）。"
-                                  : g.key === "jetbrains"
-                                    ? "⚠ 软件还在用：删了会重置 IDE 配置/索引；要清缓存建议用 IDE 自带的清理或只删 cache 子目录。"
-                                    : "⚠ 软件还在用：删了会重置登录状态与本地配置/缓存；拿不准先打开看看。"
-                                : g.category === "residue"
-                                  ? "未找到安装记录，不代表一定已卸载（可能是绿色版或跨系统留存）；拿不准先打开看看，或干脆别勾。"
-                                  : g.lockedReason === "chat"
-                                    ? "含聊天记录与个人文件。请到对应软件的「设置 → 存储空间」里清理；这里不提供删除。"
-                                    : "系统或厂商共用数据，删了会影响系统/Office/账户登录等；不提供删除。";
+                              g.category === "locked"
+                                ? g.lockedReason === "chat"
+                                  ? "含聊天记录与个人文件。请到对应软件的「设置 → 存储空间」里清理；这里不提供删除。"
+                                  : "系统或厂商共用数据，删了会影响系统/Office/账户登录等；不提供删除。"
+                                : groupAllEmpty
+                                  ? "空壳根目录：整棵目录只有空文件夹、0 个文件。删了不释放空间，只图整洁；有些软件只是暂时没用这个目录，删后可能被重建——拿不准先点开看看。"
+                                  : g.category === "in_use"
+                                    ? g.key === "jianyingpro"
+                                      ? "⚠ 剪映的数据目录很大，可能混着草稿/素材/缓存；草稿位置因版本而异，删前务必点开确认（草稿丢了找不回来）。"
+                                      : g.key === "jetbrains"
+                                        ? "⚠ 软件还在用：删了会重置 IDE 配置/索引；要清缓存建议用 IDE 自带的清理或只删 cache 子目录。"
+                                        : "⚠ 软件还在用：删了会重置登录状态与本地配置/缓存；拿不准先打开看看。"
+                                    : "未找到安装记录，不代表一定已卸载（可能是绿色版或跨系统留存）；拿不准先打开看看，或干脆别勾。";
                             const noteCls =
-                              g.category === "in_use"
+                              g.category === "in_use" && !groupAllEmpty
                                 ? "border-transparent bg-[var(--color-warn-bg-strong)] text-[var(--color-warn-text)]"
                                 : "border-[var(--color-line)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]";
                             return (
@@ -4358,14 +4397,19 @@ export default function Cleanup() {
                                           未找到安装记录
                                         </span>
                                       )}
+                                      {groupAllEmpty && (
+                                        <span className="rounded-full bg-[var(--color-tag-bg)] px-[7px] py-px text-[10.5px] font-semibold text-[var(--color-tag-text)]">
+                                          整根空壳 · 0 文件
+                                        </span>
+                                      )}
                                     </span>
                                     <span className="mt-px text-[11.5px] text-[var(--color-text-secondary)]">
-                                      {g.dirs.length} 个目录 · 例：{g.dirs[0].relPath}
-                                      {g.dirs.length > 1 ? " 等" : ""}
+                                      {shownDirs.length} 个目录 · 例：{shownDirs[0].relPath}
+                                      {shownDirs.length > 1 ? " 等" : ""}
                                     </span>
                                   </button>
                                   <span className="shrink-0 whitespace-nowrap text-[13px] font-bold tabular-nums">
-                                    {formatBytes(g.sizeBytes)}
+                                    {formatBytes(shownSize)}
                                   </span>
                                   <button
                                     onClick={() => toggleResidueGroupExpand(g.key)}
@@ -4391,7 +4435,7 @@ export default function Cleanup() {
                                     >
                                       {noteText}
                                     </div>
-                                    {g.dirs.map((d) => {
+                                    {shownDirs.map((d) => {
                                       const id = appDirKey(d);
                                       const locked = d.category === "locked";
                                       const on = !locked && resChecked.has(id);
@@ -4433,6 +4477,7 @@ export default function Cleanup() {
                                             </code>
                                             <span className="text-[11px] text-[var(--color-text-secondary)]">
                                               最近写入 {fmtDate(d.lastWrite)}
+                                              {d.rootState === "empty" ? " · 0 文件" : ""}
                                             </span>
                                           </span>
                                           <span className="shrink-0 whitespace-nowrap text-xs font-semibold tabular-nums">
@@ -4580,6 +4625,11 @@ export default function Cleanup() {
                         其中可再生缓存 {residueWarnCounts.cache} 项：删了下次用到时会按需重新下载。
                       </div>
                     )}
+                    {residueWarnCounts.empty > 0 && (
+                      <div className="rounded-[10px] bg-[var(--color-bg)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
+                        其中整根空壳目录 {residueWarnCounts.empty} 项：整棵目录 0 个文件，删了不释放空间，只图整洁。
+                      </div>
+                    )}
                   </div>
                   <div className="mt-3 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
                     如果你不确定，先取消并点开目录看看；拿不准就别勾。删除后不会自动备份。
@@ -4635,6 +4685,11 @@ export default function Cleanup() {
                   {resClean.removed === 0 && resClean.freed === 0 && (
                     <div className="mt-4 rounded-xl bg-[var(--color-bg)] px-4 py-3 text-left text-xs leading-relaxed text-[var(--color-text-secondary)]">
                       没有删除任何项（可能文件正被占用或已不存在），没有可释放的空间。
+                    </div>
+                  )}
+                  {resClean.freed === 0 && resClean.removed > 0 && (
+                    <div className="mt-4 rounded-xl bg-[var(--color-bg)] px-4 py-3 text-left text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                      本次删的是整根空壳目录（0 文件），不释放空间，只图整洁。
                     </div>
                   )}
                   {resClean.errors.length > 0 && (

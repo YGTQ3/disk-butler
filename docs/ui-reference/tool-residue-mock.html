@@ -305,7 +305,7 @@
   <button data-st="done">完成弹窗</button>
   <span class="sep"></span>
   <button id="btn-theme">深色</button>
-  <span class="note">大小/路径取本机实测 · AppData 列表为节选（共 77 项）</span>
+  <span class="note">大小/路径取本机实测 · AppData 列表为节选（共 106 项，含整根空壳 29 个）</span>
 </div>
 
 <div class="stage">
@@ -336,7 +336,7 @@
 
       <div class="s s-card">
         <div class="summary-box">
-          最近一次扫描：工具残留 <b>8 项 · 5.70 GB</b>；AppData <b>77 个目录 · 47.0 GB</b>（按软件分组全部列出）
+          最近一次扫描：工具残留 <b>8 项 · 5.70 GB</b>；AppData <b>106 个目录 · 47.0 GB</b>（含整根空壳 29 个，按软件分组全部列出）
         </div>
         <button class="check-btn" type="button">打开盘点列表（查看 / 清理）</button>
       </div>
@@ -383,7 +383,7 @@
 
     <div class="tabs" role="tablist">
       <button class="tab on" data-tabbtn="a" role="tab">工具缓存与残留 <span class="cnt">8 项 · 5.70 GB</span></button>
-      <button class="tab" data-tabbtn="b" role="tab">AppData 目录盘点 <span class="cnt">77 个 · 47.0 GB</span></button>
+      <button class="tab" data-tabbtn="b" role="tab">AppData 目录盘点 <span class="cnt">106 个 · 47.0 GB</span></button>
     </div>
 
     <div class="body">
@@ -596,16 +596,18 @@
         <div class="ad-toolbar">
           <input class="ad-search" id="ad-search" placeholder="搜索软件、目录名或路径…">
           <div class="fchips">
-            <button class="fchip on" data-f="all">全部 77</button>
+            <button class="fchip on" data-f="all">全部 106</button>
             <button class="fchip" data-f="residue">未找到安装记录 12</button>
             <button class="fchip" data-f="inuse">在用软件 58</button>
             <button class="fchip" data-f="locked">系统 / 聊天红线 7</button>
+            <button class="fchip" data-f="empty">整根空壳 29</button>
           </div>
           <button class="bulk-link" id="ad-bulk">全选当前</button>
         </div>
         <div class="ad-hint">
           <b>全部显示</b>、按软件分组（默认按占用从大到小）。「找到/未找到安装记录」只陈述扫描到的事实，不代表一定已卸载；
-          系统与聊天数据（微信、QQ、钉钉…）不提供删除，请到软件内清理。
+          系统与聊天数据（微信、QQ、钉钉…）不提供删除，请到软件内清理。<br>
+          <b>整根空壳</b>（整棵目录 0 个文件、已 ≥7 天未动）的软件根目录也会列出并标注；删了不释放空间、只图整洁。程序更新器 / 系统占位的空目录已自动排除。
         </div>
 
         <!-- Microsoft (locked) -->
@@ -870,6 +872,49 @@
             </div>
           </div>
         </div>
+
+        <!-- 整根空壳示例（新增：整棵目录 0 文件、≥7 天的软件根目录） -->
+        <div class="app-group open" data-cat="residue" data-empty="1" data-search="todesk_lite todesk 空壳">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="todesk_lite"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">ToDesk_Lite</span><span class="pill-sm pill-warn">未找到安装记录</span><span class="pill-sm pill-neutral">整根空壳 · 0 文件</span></span>
+              <span class="ag-line2">Local\ToDesk_Lite · 1 个目录</span>
+            </button>
+            <span class="ag-size">0 B</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note">空壳根目录：整棵目录只有空文件夹、<b>0 个文件</b>。删了不释放空间，只图整洁；有些软件只是暂时没用这个目录，删后可能被重建——拿不准先点开看看。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="todesk_lite" data-id="app-todesk-lite" data-kind="appdata" data-risk="" data-size="0" data-name="ToDesk_Lite" data-path="Local\ToDesk_Lite"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Local\ToDesk_Lite</code><span class="ag-sub">最近写入 2025-10-13 · 0 文件</span></span>
+              <span class="ag-row-size">0 B</span>
+              <button class="mini-btn" data-open="Local\ToDesk_Lite"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="app-group" data-cat="residue" data-empty="1" data-search="lenovo 空壳">
+          <div class="ag-head">
+            <label class="check"><input type="checkbox" class="gpick" data-group="lenovo"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+            <button class="ag-main" type="button" data-toggle-group>
+              <span class="ag-line1"><span class="ag-name">Lenovo</span><span class="pill-sm pill-warn">未找到安装记录</span><span class="pill-sm pill-neutral">整根空壳 · 0 文件</span></span>
+              <span class="ag-line2">Roaming\Lenovo · 1 个目录</span>
+            </button>
+            <span class="ag-size">0 B</span>
+            <span class="chev"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+          </div>
+          <div class="ag-detail">
+            <div class="ag-note">空壳根目录：整棵目录只有空文件夹、<b>0 个文件</b>。删了不释放空间，只图整洁；拿不准先点开看看。</div>
+            <div class="ag-row">
+              <label class="check"><input type="checkbox" class="pick" data-group="lenovo" data-id="app-lenovo" data-kind="appdata" data-risk="" data-size="0" data-name="Lenovo" data-path="Roaming\Lenovo"><span class="box"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg></span></label>
+              <span class="ag-path"><code>Roaming\Lenovo</code><span class="ag-sub">最近写入 2025-10-12 · 0 文件</span></span>
+              <span class="ag-row-size">0 B</span>
+              <button class="mini-btn" data-open="Roaming\Lenovo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -1094,7 +1139,7 @@ let curFilter = 'all';
 function applyFilter() {
   const q = ($('#ad-search').value || '').trim().toLowerCase();
   $$('.app-group').forEach(g => {
-    const catOk = curFilter === 'all' || g.dataset.cat === curFilter;
+    const catOk = curFilter === 'all' || (curFilter === 'empty' ? g.dataset.empty === '1' : g.dataset.cat === curFilter);
     const text = ((g.dataset.search || '') + ' ' + g.textContent).toLowerCase();
     g.style.display = catOk && (!q || text.includes(q)) ? '' : 'none';
   });
@@ -1141,6 +1186,10 @@ themeBtn.addEventListener('click', () => {
 const params = new URLSearchParams(location.search);
 if (params.get('theme') === 'dark') document.documentElement.dataset.theme = 'dark';
 if (params.get('state')) applyState(params.get('state'));
+if (params.get('filter')) {
+  const fb = $$('.fchip').find(x => x.dataset.f === params.get('filter'));
+  if (fb) fb.click();
+}
 refreshSelection();
 </script>
 </body>
