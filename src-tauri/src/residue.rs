@@ -16,6 +16,11 @@ const MIN_APPDATA_BYTES: u64 = 10 * 1024 * 1024;
 /// 整根空壳根（0 文件）的年龄门槛：最后修改满 7 天才收录（docs/42 评估结论）。
 const EMPTY_ROOT_MIN_AGE_SECS: u64 = 7 * 24 * 60 * 60;
 
+/// 整根空壳根功能总开关（默认关）：用户 2026-12-29 指示「避免误删风险先隐藏」。
+/// 关闭时：扫描不收录空壳根（不显示、不提供勾选），清理拒绝空壳根 id（`TargetKind::EmptyRoot` 不可达）；
+/// 启用需同时打开前端 `Cleanup.tsx` 的 `EMPTY_ROOT_ENABLED`。
+const EMPTY_ROOT_ENABLED: bool = false;
+
 /// 校验失败统一提示（任一 id 非法或已不存在 → 整体拒绝、不删任何东西）。
 const RESCAN_MSG: &str = "所选项目已不存在或已变化，请重新扫描";
 
@@ -632,7 +637,8 @@ fn scan_appdata_with_now(
         .into_par_iter()
         .filter_map(|(label, name, path)| {
             let (size_bytes, last_write, file_count, complete) = walk_stats(&path);
-            let empty = empty_root_eligible(&name, &path, file_count, complete, last_write, now);
+            let empty =
+                EMPTY_ROOT_ENABLED && empty_root_eligible(&name, &path, file_count, complete, last_write, now);
             if !empty && size_bytes < min_bytes {
                 return None;
             }
@@ -840,8 +846,11 @@ fn clean_items_in_now(
             };
             let (size_bytes, last_write, file_count, complete) = walk_stats(&path);
             if file_count == 0 {
-                // 空壳根：当场重扫确认仍符合收录条件（0 文件、完整读完、过保护/属性、满 7 天）
-                if !empty_root_eligible(name, &path, file_count, complete, last_write, now) {
+                // 空壳根功能已隐藏（EMPTY_ROOT_ENABLED=false）：拒绝删除空壳根；
+                // 启用时也须当场重扫确认仍符合收录条件（0 文件、完整读完、过保护/属性、满 7 天）。
+                if !EMPTY_ROOT_ENABLED
+                    || !empty_root_eligible(name, &path, file_count, complete, last_write, now)
+                {
                     return Err(RESCAN_MSG.to_string());
                 }
                 TargetKind::EmptyRoot
@@ -1254,16 +1263,14 @@ mod tests {
     }
 
     #[test]
-    fn empty_shell_roots_include_only_aged_unprotected_dirs() {
+    fn empty_shell_roots_are_hidden_while_disabled() {
         let base = unique_dir("emptyroot");
         let local = base.join("local");
         let roaming = base.join("roaming");
         std::fs::create_dir_all(local.join("EmptyOld").join("nested")).unwrap();
         std::fs::create_dir_all(local.join("Some-updater")).unwrap();
-        std::fs::create_dir_all(local.join("QuarkUpdater")).unwrap();
         std::fs::create_dir_all(local.join("ms-playwright")).unwrap();
         std::fs::create_dir_all(local.join("VirtualStore")).unwrap();
-        std::fs::create_dir_all(local.join("Deployment")).unwrap();
         std::fs::create_dir_all(roaming.join("Lenovo")).unwrap();
         std::fs::create_dir_all(local.join("SmallFiles")).unwrap();
         std::fs::write(local.join("SmallFiles").join("a.txt"), b"x").unwrap();
@@ -1274,22 +1281,17 @@ mod tests {
         ];
         let now = now_secs();
 
-        // 刚创建的空壳根（<7 天）不收录
-        let fresh = scan_appdata_with_now(&roots, 8, &[], now);
-        assert!(fresh.dirs.is_empty());
-
-        // 8 天后：非保护空壳根（含嵌套空目录）收录；保护名单与非空小目录不收录
+        // 功能隐藏：即使空壳根已满 7 天也不收录（不显示、不可勾选）
+        assert!(!EMPTY_ROOT_ENABLED);
         let later = now + EMPTY_ROOT_MIN_AGE_SECS + 60;
         let aged = scan_appdata_with_now(&roots, 8, &[], later);
-        let names: Vec<&str> = aged.dirs.iter().map(|d| d.name.as_str()).collect();
-        assert_eq!(names, vec!["EmptyOld", "Lenovo"]);
-        for d in &aged.dirs {
-            assert_eq!(d.root_state, "empty");
-            assert_eq!(d.file_count, 0);
-            assert_eq!(d.size_bytes, 0);
-            assert!(!d.install_record.is_empty());
-        }
-        // 保护名单逐个确认
+        assert!(
+            aged.dirs.is_empty(),
+            "empty roots must stay hidden while disabled, got {:?}",
+            aged.dirs.iter().map(|d| &d.name).collect::<Vec<_>>()
+        );
+
+        // 纯函数保留（将来重新启用时复用）：保护名单 / 年龄门槛 / 完整读取 / 文件数
         for n in [
             "some-updater",
             "quarkupdater",
@@ -1306,7 +1308,6 @@ mod tests {
             assert!(is_protected_empty_root(n), "should protect {}", n);
         }
         assert!(!is_protected_empty_root("Lenovo"));
-        // 年龄门槛纯函数：刚改过 → 不收录；满 7 天 → 收录
         let empty_path = local.join("EmptyOld");
         assert!(!empty_root_eligible("EmptyOld", &empty_path, 0, true, now, now));
         assert!(empty_root_eligible(
@@ -1317,7 +1318,6 @@ mod tests {
             now - EMPTY_ROOT_MIN_AGE_SECS,
             now
         ));
-        // 不完整读取（有子目录读不到）→ 宁漏报不误报
         assert!(!empty_root_eligible(
             "EmptyOld",
             &empty_path,
@@ -1326,7 +1326,6 @@ mod tests {
             now - EMPTY_ROOT_MIN_AGE_SECS,
             now
         ));
-        // 有文件 → 不算空壳
         assert!(!empty_root_eligible(
             "EmptyOld",
             &empty_path,
@@ -1359,13 +1358,12 @@ mod tests {
     }
 
     #[test]
-    fn clean_empty_root_revalidates_and_never_deletes_files() {
+    fn clean_empty_roots_rejected_while_feature_hidden() {
         let base = unique_dir("cleanempty");
         let profile = base.join("profile");
         let local = base.join("local");
         let roaming = base.join("roaming");
         std::fs::create_dir_all(local.join("EmptyOld").join("sub")).unwrap();
-        std::fs::create_dir_all(local.join("EmptyRecent")).unwrap();
         std::fs::create_dir_all(local.join("SmallDir")).unwrap();
         std::fs::write(local.join("SmallDir").join("a.txt"), b"keep").unwrap();
         std::fs::create_dir_all(local.join("Mixed").join("sub")).unwrap();
@@ -1374,18 +1372,18 @@ mod tests {
         let now = now_secs();
         let later = now + EMPTY_ROOT_MIN_AGE_SECS + 60;
 
-        // 未满 7 天的空壳根拒绝清理
+        // 功能隐藏：空壳根即使满 7 天也拒绝清理（AppData 清理只认 ≥10MB 常规目录）
         assert!(clean_items_in_now(
-            &["appdata:Local:EmptyRecent".to_string()],
+            &["appdata:Local:EmptyOld".to_string()],
             Some(&profile),
             Some(&local),
             Some(&roaming),
-            now,
+            later,
         )
         .is_err());
-        assert!(local.join("EmptyRecent").is_dir());
+        assert!(local.join("EmptyOld").is_dir());
 
-        // 非空且 <10MB 的小目录不再符合收录条件 → 拒绝（即使传了 id）
+        // 非空且 <10MB 的小目录不符合收录条件 → 拒绝（即使传了 id）
         assert!(clean_items_in_now(
             &["appdata:Local:SmallDir".to_string()],
             Some(&profile),
@@ -1396,23 +1394,12 @@ mod tests {
         .is_err());
         assert!(local.join("SmallDir").join("a.txt").exists());
 
-        // 满 7 天的空壳根：逐级 remove_dir 成功，freed 为 0
-        let r = clean_items_in_now(
-            &["appdata:Local:EmptyOld".to_string()],
-            Some(&profile),
-            Some(&local),
-            Some(&roaming),
-            later,
-        )
-        .unwrap();
-        assert_eq!(r.removed, 1);
-        assert_eq!(r.freed, 0);
-        assert_eq!(r.skipped, 0);
-        assert!(!local.join("EmptyOld").exists());
-
-        // remove_empty_tree 自带并发兜底：目录内出现文件则失败且不删任何文件
+        // remove_empty_tree 工具函数保留且安全（将来重开时复用）：有文件则失败且不删任何文件
         assert!(remove_empty_tree(&local.join("Mixed")).is_err());
         assert!(local.join("Mixed").join("sub").join("b.txt").exists());
+        // 纯空目录树可逐级删掉
+        assert!(remove_empty_tree(&local.join("EmptyOld")).is_ok());
+        assert!(!local.join("EmptyOld").exists());
 
         // 空列表拒绝
         assert!(

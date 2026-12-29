@@ -164,6 +164,10 @@ function appDirKey(d: { root: string; name: string }): string {
   return `appdata:${d.root}:${d.name}`;
 }
 
+/** 整根空壳根功能总开关（默认关）：用户 2026-12-29 指示「避免误删风险先隐藏」。
+ * 启用需同时打开后端 residue.rs 的 EMPTY_ROOT_ENABLED，否则后端不会返回空壳根。 */
+const EMPTY_ROOT_ENABLED = false;
+
 /** 高级 · PowerPoint 自动保存残留 */
 interface PptTmpFile {
   name: string;
@@ -990,9 +994,22 @@ export default function Cleanup() {
   }, [appDataGroups]);
 
   const appEmptyCount = useMemo(
-    () => (appInv?.dirs ?? []).filter((d) => d.rootState === "empty").length,
+    () => (EMPTY_ROOT_ENABLED ? (appInv?.dirs ?? []).filter((d) => d.rootState === "empty").length : 0),
     [appInv],
   );
+
+  const adFilterChips = useMemo(() => {
+    const chips: { key: "all" | "residue" | "in_use" | "locked" | "empty"; label: string }[] = [
+      { key: "all", label: `全部 ${appFilterCounts.all}` },
+      { key: "residue", label: `未找到安装记录 ${appFilterCounts.residue}` },
+      { key: "in_use", label: `在用软件 ${appFilterCounts.in_use}` },
+      { key: "locked", label: `系统 / 聊天红线 ${appFilterCounts.locked}` },
+    ];
+    if (EMPTY_ROOT_ENABLED) {
+      chips.push({ key: "empty", label: `整根空壳 ${appFilterCounts.empty}` });
+    }
+    return chips;
+  }, [appFilterCounts]);
 
   const visibleAppGroups = useMemo(() => {
     const q = adSearch.trim().toLowerCase();
@@ -4278,15 +4295,7 @@ export default function Cleanup() {
                             placeholder="搜索软件、目录名或路径…"
                             className="min-w-[180px] flex-1 rounded-[10px] border border-[var(--color-line)] bg-[var(--color-surface)] px-3 py-1.5 text-xs text-[var(--color-text-main)] outline-none placeholder:text-[var(--color-text-secondary)] focus:border-[var(--color-primary)]"
                           />
-                          {(
-                            [
-                              ["all", `全部 ${appFilterCounts.all}`],
-                              ["residue", `未找到安装记录 ${appFilterCounts.residue}`],
-                              ["in_use", `在用软件 ${appFilterCounts.in_use}`],
-                              ["locked", `系统 / 聊天红线 ${appFilterCounts.locked}`],
-                              ["empty", `整根空壳 ${appFilterCounts.empty}`],
-                            ] as const
-                          ).map(([key, label]) => (
+                          {adFilterChips.map(({ key, label }) => (
                             <button
                               key={key}
                               onClick={() => setAdFilter(key)}
@@ -4311,9 +4320,13 @@ export default function Cleanup() {
                         <div className="mb-2 mt-0.5 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
                           <b className="font-semibold text-[var(--color-text-main)]">全部显示</b>
                           、按软件分组（默认按占用从大到小）。「找到/未找到安装记录」只陈述扫描到的事实，不代表一定已卸载；系统与聊天数据（微信、QQ、钉钉…）不提供删除，请到软件内清理。
-                          <br />
-                          <b className="font-semibold text-[var(--color-text-main)]">整根空壳</b>
-                          （整棵目录 0 个文件、已 ≥7 天未动）的软件根目录也会列出并标注；删了不释放空间、只图整洁。程序更新器 / 系统占位的空目录已自动排除。
+                          {EMPTY_ROOT_ENABLED && (
+                            <>
+                              <br />
+                              <b className="font-semibold text-[var(--color-text-main)]">整根空壳</b>
+                              （整棵目录 0 个文件、已 ≥7 天未动）的软件根目录也会列出并标注；删了不释放空间、只图整洁。程序更新器 / 系统占位的空目录已自动排除。
+                            </>
+                          )}
                         </div>
 
                         {visibleAppGroups.length === 0 ? (
@@ -4324,8 +4337,13 @@ export default function Cleanup() {
                           visibleAppGroups.map((g) => {
                             const gOpen = resExpandedGroups.has(g.key);
                             const shownDirs =
-                              adFilter === "empty" ? g.dirs.filter((d) => d.rootState === "empty") : g.dirs;
-                            const groupAllEmpty = g.dirs.length > 0 && g.dirs.every((d) => d.rootState === "empty");
+                              EMPTY_ROOT_ENABLED && adFilter === "empty"
+                                ? g.dirs.filter((d) => d.rootState === "empty")
+                                : g.dirs;
+                            const groupAllEmpty =
+                              EMPTY_ROOT_ENABLED &&
+                              g.dirs.length > 0 &&
+                              g.dirs.every((d) => d.rootState === "empty");
                             const selectable = shownDirs.filter((d) => d.category !== "locked");
                             const groupIds = selectable.map((d) => appDirKey(d));
                             const pickedCount = groupIds.filter((id) => resChecked.has(id)).length;
@@ -4477,7 +4495,7 @@ export default function Cleanup() {
                                             </code>
                                             <span className="text-[11px] text-[var(--color-text-secondary)]">
                                               最近写入 {fmtDate(d.lastWrite)}
-                                              {d.rootState === "empty" ? " · 0 文件" : ""}
+                                              {EMPTY_ROOT_ENABLED && d.rootState === "empty" ? " · 0 文件" : ""}
                                             </span>
                                           </span>
                                           <span className="shrink-0 whitespace-nowrap text-xs font-semibold tabular-nums">
@@ -4625,7 +4643,7 @@ export default function Cleanup() {
                         其中可再生缓存 {residueWarnCounts.cache} 项：删了下次用到时会按需重新下载。
                       </div>
                     )}
-                    {residueWarnCounts.empty > 0 && (
+                    {EMPTY_ROOT_ENABLED && residueWarnCounts.empty > 0 && (
                       <div className="rounded-[10px] bg-[var(--color-bg)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--color-text-secondary)]">
                         其中整根空壳目录 {residueWarnCounts.empty} 项：整棵目录 0 个文件，删了不释放空间，只图整洁。
                       </div>
@@ -4687,7 +4705,7 @@ export default function Cleanup() {
                       没有删除任何项（可能文件正被占用或已不存在），没有可释放的空间。
                     </div>
                   )}
-                  {resClean.freed === 0 && resClean.removed > 0 && (
+                  {EMPTY_ROOT_ENABLED && resClean.freed === 0 && resClean.removed > 0 && (
                     <div className="mt-4 rounded-xl bg-[var(--color-bg)] px-4 py-3 text-left text-xs leading-relaxed text-[var(--color-text-secondary)]">
                       本次删的是整根空壳目录（0 文件），不释放空间，只图整洁。
                     </div>
