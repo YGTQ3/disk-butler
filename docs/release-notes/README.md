@@ -4,6 +4,7 @@
 
 | 版本 | 说明 |
 |---|---|
+| v0.9.1 | [release-notes-0.9.1.md](release-notes-0.9.1.md) |
 | v0.9.0 | [release-notes-0.9.0.md](release-notes-0.9.0.md) |
 | v0.8.0 | [release-notes-0.8.0.md](release-notes-0.8.0.md) |
 | v0.7.11 | [release-notes-0.7.11.md](release-notes-0.7.11.md) |

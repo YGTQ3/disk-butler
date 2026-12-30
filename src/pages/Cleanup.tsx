@@ -2759,6 +2759,15 @@ export default function Cleanup() {
                     </button>
                   </div>
 
+                  {pptScan.powerpointRunning && (
+                    <div className="mx-7 mt-3 mb-4 flex items-start gap-2.5 rounded-xl border border-warn-border bg-warn-bg px-4 py-3 text-xs leading-relaxed text-warn-text">
+                      <AlertTriangle size={15} className="mt-0.5 shrink-0" />
+                      <span>
+                        检测到 PowerPoint 正在运行：它可能还在写入或占用自动保存文件。建议先保存并关闭 PowerPoint 再清理（占用中的文件会被自动跳过）。
+                      </span>
+                    </div>
+                  )}
+
                   {/* 总览：大数字 + 按天分布柱状图（可点柱子选天） */}
                   {pptDays.length > 0 && (
                     <div className="mx-7 flex items-stretch gap-6 rounded-2xl bg-[var(--color-bg)] px-5 py-4">
@@ -3288,7 +3297,7 @@ export default function Cleanup() {
                   </div>
 
                   <div className="mt-5 space-y-3">
-                    <div className="flex items-center gap-3.5 rounded-xl bg-[#FEF2F2] px-4 py-3">
+                    <div className="flex items-center gap-3.5 rounded-xl border border-danger-border bg-danger-bg-soft px-4 py-3 text-danger-text">
                       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-danger text-sm font-bold text-white">
                         !
                       </span>

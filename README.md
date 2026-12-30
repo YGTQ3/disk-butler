@@ -9,7 +9,7 @@
 [![Release](https://img.shields.io/github/v/release/YGTQ3/disk-butler)](https://github.com/YGTQ3/disk-butler/releases)
 [![License](https://img.shields.io/badge/license-MIT-green)](#-许可)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-blue)
-![Installer](https://img.shields.io/badge/安装包-2.9%20MB-brightgreen)
+![Installer](https://img.shields.io/badge/安装包-3.1%20MB-brightgreen)
 ![Rust](https://img.shields.io/badge/core-Rust-orange)
 ![Offline](https://img.shields.io/badge/联网-零请求-blueviolet)
 
@@ -33,7 +33,7 @@ C 盘又红了。你打开某款"清理大师"，它尖叫着**"发现 3247 个�
 
 | | C盘管家 | 某些"清理大师" |
 |---|---|---|
-| 安装包体积 | **2.9 MB**（Rust + Tauri 原生，无 Electron 包袱） | 100~300 MB |
+| 安装包体积 | **3.1 MB**（Rust + Tauri 原生，无 Electron 包袱） | 100~300 MB |
 | 联网行为 | **零网络请求**——不上传、不统计、不检查更新 | 云端"分析"你的文件 |
 | 广告 / 弹窗 | **没有，永远没有** | 右下角惊喜不断 |
 | 后台驻留 | **一个只读扫描服务**（同 Everything 模式）：让主程序免管理员权限秒级扫盘，不联网、不写盘、可在服务管理器随时禁用（禁用或被安全软件清除后自动回退慢速扫描；软件会自动检测服务缺失并支持**一键修复**恢复秒级） | 三个常驻服务互相拉起 |
@@ -71,6 +71,8 @@ Windows 更新旧版本备份（WinSxS）动辄十几 GB。高级区调用**微�
 
 v0.9.0 起更稳、更可控：跑前检测到有未重启的 Windows 更新会提前橙黄预警（建议先重启收尾，不硬拦）；只读分析阶段可随时点「**中止分析**」安全停下（深度清理阶段则守住「请勿强行中断」红线，不提供中止）；能解析到真实百分比就显示进度条，读不到就老实显示已用时，绝不造假进度；常见报错退出码也翻译成了人话原因。同一高级区还提供「系统临时文件 + 更新缓存」清理，同样先只读分析、确认后再动手。
 
+v0.9.1 起高级区还新增三件「先盘点、再自选」的工具：**PowerPoint 自动保存副本**（按天分组、可先导出 .pptx 到独立子文件夹核对再清理）、**conda 环境总览**（走官方 `conda clean` 清包缓存，不代删环境本体）与**软件残留与 AppData 数据盘点**（只陈述大小/写入时间/安装记录事实，不替你判“已卸载”，默认全不勾、二次确认后再删）。
+
 ![深度清理分析](docs/screenshots/deep-clean-analyze.png)
 
 ### 🚀 启动管理 + 🧠 内存体检
@@ -88,7 +90,7 @@ v0.9.0 起更稳、更可控：跑前检测到有未重启的 Windows 更新会�
 - 国内用户（推荐）：[⚡ 加速下载最新版](https://github.akams.cn/?url=https://github.com/YGTQ3/disk-butler/releases/latest/download/DiskButler-Setup.exe)，打开后点“开始下载”即可；
 - 直连 GitHub：前往 [Releases](https://github.com/YGTQ3/disk-butler/releases) 下载 `DiskButler-Setup.exe`。
 
-双击安装，2.9 MB 转瞬装完。
+双击安装，3.1 MB 转瞬装完。
 
 - **系统要求：Windows 10 / 11（64 位）**——WebView2 系统自带，无需额外运行库；Windows 7/8 无法运行（安装器会直接提示，不会装完打不开）。v0.9.0 已修复「已装 x64 WebView2 仍提示只有 32 位」的安装误报（issue #15）
 - 首次运行如遇 SmartScreen 提示"未知发布者"：点击"更多信息 → 仍要运行"（个人开源项目暂无代码签名证书，源码就在这里，可自行审计或构建）
@@ -118,7 +120,7 @@ set CARGO_BUILD_JOBS=2 && npm run tauri build
 
 | 层 | 技术 |
 |---|---|
-| 桌面框架 | Tauri 2（Rust 后端 + 系统 WebView2，安装包 2.9 MB） |
+| 桌面框架 | Tauri 2（Rust 后端 + 系统 WebView2，安装包 3.1 MB） |
 | 扫描引擎 | NTFS MFT 直读（[ntfs-reader](https://github.com/kikijiki/ntfs-reader)，秒级全盘）+ 后台只读扫描服务（命名管道 IPC），jwalk 并行遍历兜底 |
 | 系统能力 | DISM 组件清理 / 注册表启动项 / 回收站 Shell API / sysinfo 内存采样 |
 | 前端 | React 18 + TypeScript + Vite + Tailwind CSS v4 |
@@ -170,7 +172,7 @@ MIT License
 <div align="center">
 
 *这个项目源自一次真实的 C 盘救援：从剩余 46 GB 清出 80+ GB 之后，*
-*我们把整套分析经验和安全边界，做成了这个 2.9 MB 的小工具。*
+*我们把整套分析经验和安全边界，做成了这个 3.1 MB 的小工具。*
 
 **如果它帮到了你，点个 ⭐ 就是最好的支持。**
 
