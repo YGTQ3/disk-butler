@@ -5,8 +5,8 @@ use jwalk::WalkDir;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
@@ -110,16 +110,23 @@ pub fn list_drives() -> Vec<DriveInfo> {
     out
 }
 
-/// 并行遍历 root，构建大小索引，同时通过 app 上报进度。
-fn build_index(root: &Path, app: Option<&AppHandle>) -> (SizeIndex, u64) {
-    let files_scanned = Arc::new(AtomicU64::new(0));
-    let bytes_scanned = Arc::new(AtomicU64::new(0));
-    let mut file_sizes: HashMap<PathBuf, u64> = HashMap::new();
-
-    let counter = files_scanned.clone();
-    let byte_counter = bytes_scanned.clone();
+/// 并行遍历 root，构建大小索引；cancel 置位时中断并返回 None（供下钻统计取消复用）。
+/// 复杂度收敛为 O(文件数 + 目录数)：遍历只登记直接文件，再按深度自底向上向父目录汇总一次，
+/// 不再逐文件沿父链爬到底并用 Vec::contains 去重。`file_sizes` 只保留展示层（MAX_DEPTH 内目录）的直接文件，
+/// 深层文件仍计入目录总大小与 has_children，但不为它们常驻哈希表。
+fn build_index(
+    root: &Path,
+    app: Option<&AppHandle>,
+    cancel: Option<&AtomicBool>,
+    mut walk_progress: Option<&mut dyn FnMut(u64, u64)>,
+) -> Option<(SizeIndex, u64, u64)> {
+    let mut files_scanned: u64 = 0;
+    let mut bytes_scanned: u64 = 0;
+    let mut all_dirs: Vec<(PathBuf, usize)> = Vec::new();
+    let mut direct_files: HashMap<PathBuf, Vec<(PathBuf, u64)>> = HashMap::new();
 
     let mut last_emit = Instant::now();
+    let mut last_walk_emit = Instant::now();
     let mut last_path = String::new();
 
     for entry in WalkDir::new(root)
@@ -130,80 +137,155 @@ fn build_index(root: &Path, app: Option<&AppHandle>) -> (SizeIndex, u64) {
         .into_iter()
         .flatten()
     {
+        if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return None;
+        }
+
         let path = entry.path();
-        if entry.file_type().is_file() {
+        if entry.file_type().is_dir() {
+            let depth = path
+                .strip_prefix(root)
+                .map(|rel| rel.components().count())
+                .unwrap_or(0);
+            all_dirs.push((path.clone(), depth));
+        } else if entry.file_type().is_file() {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            file_sizes.insert(path.clone(), size);
-            counter.fetch_add(1, Ordering::Relaxed);
-            byte_counter.fetch_add(size, Ordering::Relaxed);
+            if let Some(parent) = path.parent() {
+                direct_files
+                    .entry(parent.to_path_buf())
+                    .or_default()
+                    .push((path.clone(), size));
+            }
+            files_scanned += 1;
+            bytes_scanned += size;
             last_path = path.to_string_lossy().to_string();
         }
 
-        // 每 500ms 上报一次进度，避免 emit 过于频繁
-        if let Some(app) = app {
-            if last_emit.elapsed() >= Duration::from_millis(500) {
+        // 主扫描每 500ms 上报一次 scan-progress；下钻统计每 200ms 单独回调，避免高频刷事件
+        if last_emit.elapsed() >= Duration::from_millis(500) {
+            if let Some(app) = app {
                 let _ = app.emit(
                     "scan-progress",
                     ScanProgress {
-                        files_scanned: counter.load(Ordering::Relaxed),
-                        bytes_scanned: byte_counter.load(Ordering::Relaxed),
+                        files_scanned,
+                        bytes_scanned,
                         current_path: last_path.clone(),
                         done: false,
                         percent: None,
                         phase: "正在遍历目录".to_string(),
                     },
                 );
-                last_emit = Instant::now();
             }
+            last_emit = Instant::now();
+        }
+        if last_walk_emit.elapsed() >= Duration::from_millis(200) {
+            if let Some(cb) = walk_progress.as_deref_mut() {
+                cb(files_scanned, bytes_scanned);
+            }
+            last_walk_emit = Instant::now();
         }
     }
 
-    // 由文件大小自底向上聚合出目录大小、父子关系与内容构成
-    let mut dir_sizes: HashMap<PathBuf, u64> = HashMap::new();
-    let mut children: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
-    let mut dir_profiles: HashMap<PathBuf, [u64; knowledge::EXT_GROUP_COUNT]> = HashMap::new();
+    // 按深度降序自底向上：处理父目录时其子目录的累计值已就位（聚合阶段同样响应取消，尽快释放守卫槽位）
+    all_dirs.sort_by(|a, b| b.1.cmp(&a.1));
+    if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+        return None;
+    }
+    let mut dir_sizes: HashMap<PathBuf, u64> = HashMap::with_capacity(all_dirs.len());
+    let mut subtree_files: HashMap<PathBuf, usize> = HashMap::with_capacity(all_dirs.len());
+    let mut dir_profiles: HashMap<PathBuf, [u64; knowledge::EXT_GROUP_COUNT]> =
+        HashMap::with_capacity(all_dirs.len());
+    let mut child_dirs: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
     let root_buf = root.to_path_buf();
 
-    for (file, size) in &file_sizes {
-        let group = knowledge::ext_group(file);
-        let mut cur = file.parent().map(|p| p.to_path_buf());
-        // 记录直接父子关系
-        if let Some(parent) = file.parent() {
-            children
-                .entry(parent.to_path_buf())
-                .or_default()
-                .push(file.clone());
-        }
-        // 向上累加到 root 为止
-        while let Some(dir) = cur {
-            *dir_sizes.entry(dir.clone()).or_insert(0) += size;
-            dir_profiles.entry(dir.clone()).or_insert([0; knowledge::EXT_GROUP_COUNT])[group] += size;
-            if dir == root_buf {
-                break;
+    for (dir, _depth) in &all_dirs {
+        let mut dsize = 0u64;
+        let mut fcount = 0usize;
+        let mut dprof = [0u64; knowledge::EXT_GROUP_COUNT];
+        if let Some(fs) = direct_files.get(dir) {
+            for (fp, fsz) in fs {
+                dsize = dsize.saturating_add(*fsz);
+                fcount += 1;
+                let g = knowledge::ext_group(fp);
+                dprof[g] = dprof[g].saturating_add(*fsz);
             }
-            // 记录目录的父子关系（子目录 -> 父目录）
-            if let Some(parent) = dir.parent() {
-                let list = children.entry(parent.to_path_buf()).or_default();
-                if !list.contains(&dir) {
-                    list.push(dir.clone());
+        }
+        dir_sizes.insert(dir.clone(), dsize);
+        subtree_files.insert(dir.clone(), fcount);
+        dir_profiles.insert(dir.clone(), dprof);
+    }
+
+    // 第二个同序（深度降序）循环：每个目录把已含后代的总量只向父目录累加一次，子写父不回头改子
+    for (i, (dir, _depth)) in all_dirs.iter().enumerate() {
+        if i % 1024 == 0 && cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return None;
+        }
+        if dir == &root_buf {
+            continue;
+        }
+        if let Some(parent) = dir.parent() {
+            let cur_size = dir_sizes.get(dir).copied().unwrap_or(0);
+            let cur_files = subtree_files.get(dir).copied().unwrap_or(0);
+            let cur_prof = dir_profiles.get(dir).copied().unwrap_or([0; knowledge::EXT_GROUP_COUNT]);
+            if cur_files > 0 {
+                if let Some(ps) = dir_sizes.get_mut(parent) {
+                    *ps = ps.saturating_add(cur_size);
                 }
-                cur = Some(parent.to_path_buf());
-            } else {
-                break;
+                if let Some(pf) = subtree_files.get_mut(parent) {
+                    *pf += cur_files;
+                }
+                if let Some(pp) = dir_profiles.get_mut(parent) {
+                    for g in 0..knowledge::EXT_GROUP_COUNT {
+                        pp[g] = pp[g].saturating_add(cur_prof[g]);
+                    }
+                }
+                child_dirs
+                    .entry(parent.to_path_buf())
+                    .or_default()
+                    .push(dir.clone());
             }
         }
     }
 
-    let total = bytes_scanned.load(Ordering::Relaxed);
-    (
+    // 与旧口径一致：整棵子树没有任何文件的目录不进 dir_sizes/children，也不充当 has_children；
+    // 0 字节文件计入 file_sizes/children。每个子目录最多入父列表一次，天然无重复。
+    let mut out_sizes: HashMap<PathBuf, u64> = HashMap::with_capacity(dir_sizes.len());
+    let mut out_profiles: HashMap<PathBuf, [u64; knowledge::EXT_GROUP_COUNT]> = HashMap::new();
+    let mut children: HashMap<PathBuf, Vec<PathBuf>> = HashMap::new();
+    let mut file_sizes: HashMap<PathBuf, u64> = HashMap::new();
+
+    for (dir, depth) in &all_dirs {
+        if subtree_files.get(dir).copied().unwrap_or(0) == 0 {
+            continue;
+        }
+        out_sizes.insert(dir.clone(), dir_sizes[dir]);
+        out_profiles.insert(dir.clone(), dir_profiles[dir]);
+
+        let mut kids: Vec<PathBuf> = Vec::new();
+        if let Some(fs) = direct_files.get(dir) {
+            for (fp, fsz) in fs {
+                kids.push(fp.clone());
+                if *depth < MAX_DEPTH {
+                    file_sizes.insert(fp.clone(), *fsz);
+                }
+            }
+        }
+        if let Some(cds) = child_dirs.get(dir) {
+            kids.extend(cds.iter().cloned());
+        }
+        children.insert(dir.clone(), kids);
+    }
+
+    Some((
         SizeIndex {
-            dir_sizes,
+            dir_sizes: out_sizes,
             children,
             file_sizes,
-            dir_profiles,
+            dir_profiles: out_profiles,
         },
-        total,
-    )
+        bytes_scanned,
+        files_scanned,
+    ))
 }
 
 /// 本次开机内核实际启用的页面文件清单（注册表 ExistingPageFiles，形如 `\??\C:\pagefile.sys`）。
@@ -449,14 +531,16 @@ pub fn scan(root: &str, app: Option<&AppHandle>) -> Result<TreeNode, String> {
         // 两条快路径都不可用，落回 jwalk 慢速遍历
     }
 
-    let (index, _total) = build_index(&root_path, app);
+    let Some((index, _total, files_total)) = build_index(&root_path, app, None, None) else {
+        return Err("扫描已取消".to_string());
+    };
     let tree = build_tree(&index, &root_path, 0);
 
     if let Some(app) = app {
         let _ = app.emit(
             "scan-progress",
             ScanProgress {
-                files_scanned: index.file_sizes.len() as u64,
+                files_scanned: files_total,
                 bytes_scanned: tree.size,
                 current_path: String::new(),
                 done: true,
@@ -468,10 +552,228 @@ pub fn scan(root: &str, app: Option<&AppHandle>) -> Result<TreeNode, String> {
     Ok(tree)
 }
 
+/// 下钻进度事件（与主扫描 scan-progress 隔离，避免刷新主扫描状态）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubdirScanProgress {
+    pub files_scanned: u64,
+    pub bytes_scanned: u64,
+}
+
+static ACTIVE_SUBDIR_SCAN: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+struct SubdirScanGuard;
+
+impl SubdirScanGuard {
+    /// 单飞获取：若上一次统计尚未退出（如用户刚取消又点了别的目录），标记其取消并在工作线程短暂等它释放
+    /// 槽位（最多 2 秒），拿到的是全新 AtomicBool——旧任务 Drop 清空槽位只会发生在新任务占位之前，不会误清新槽位。
+    fn acquire() -> Result<(Self, Arc<AtomicBool>), String> {
+        for _ in 0..80 {
+            {
+                let mut slot = ACTIVE_SUBDIR_SCAN.lock().unwrap_or_else(|e| e.into_inner());
+                match slot.as_ref() {
+                    None => {
+                        let flag = Arc::new(AtomicBool::new(false));
+                        *slot = Some(flag.clone());
+                        return Ok((Self, flag));
+                    }
+                    Some(prev) => {
+                        prev.store(true, Ordering::Relaxed);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        Err("上一个深入统计仍在收尾，请稍候几秒再试。".to_string())
+    }
+}
+
+impl Drop for SubdirScanGuard {
+    fn drop(&mut self) {
+        let mut slot = ACTIVE_SUBDIR_SCAN.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+    }
+}
+
+/// 取消正在进行的深层目录下钻统计（幂等；无进行中任务返回 false）。
+pub fn cancel_subdir_scan() -> bool {
+    let slot = ACTIVE_SUBDIR_SCAN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(flag) = slot.as_ref() {
+        flag.store(true, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
+
+/// 深层剪枝目录的按需只读统计：单飞执行、支持取消与独立进度事件。
+pub fn run_subdir_scan(app: &AppHandle, root: &Path) -> Result<TreeNode, String> {
+    if !root.exists() {
+        return Err(format!("路径不存在：{}", root.display()));
+    }
+    let (_guard, cancel) = SubdirScanGuard::acquire()?;
+    let mut cb = |files: u64, bytes: u64| {
+        let _ = app.emit(
+            "scan-dir-progress",
+            SubdirScanProgress {
+                files_scanned: files,
+                bytes_scanned: bytes,
+            },
+        );
+    };
+    let Some((index, total, files_total)) = build_index(root, None, Some(&cancel), Some(&mut cb)) else {
+        return Err("已取消统计".to_string());
+    };
+    // 补发一次最终计数，确保收尾阶段（建树）界面数字完整
+    if cancel.load(Ordering::Relaxed) {
+        return Err("已取消统计".to_string());
+    }
+    let _ = app.emit(
+        "scan-dir-progress",
+        SubdirScanProgress {
+            files_scanned: files_total,
+            bytes_scanned: total,
+        },
+    );
+    Ok(build_tree(&index, root, 0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::{Duration, SystemTime};
+
+    struct TempDirGuard(PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn make_temp_root(tag: &str) -> TempDirGuard {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let p = std::env::temp_dir().join(format!("db-scan-test-{tag}-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&p).expect("create temp root");
+        TempDirGuard(p)
+    }
+
+    fn find_node<'a>(node: &'a TreeNode, name: &str) -> Option<&'a TreeNode> {
+        if node.name == name {
+            return Some(node);
+        }
+        node.children.iter().find_map(|c| find_node(c, name))
+    }
+
+    #[test]
+    fn build_index_deep_sizes_has_children_and_pruning() {
+        let root = make_temp_root("deep");
+        // 深度链：d1(1)/d2(2)/d3(3)/d4(4) —— d4 下只放文件，d4 自身在 MAX_DEPTH 层剪枝
+        let d4 = root.0.join("d1/d2/d3/d4");
+        fs::create_dir_all(&d4).unwrap();
+        fs::write(d4.join("deep.bin"), vec![1u8; 100]).unwrap();
+        // d4 下还有空子目录、文件在更深 d5 层：d4 依然 has_children=true 且大小包含全部后代
+        fs::create_dir_all(d4.join("empty_child")).unwrap();
+        fs::create_dir_all(d4.join("d5")).unwrap();
+        fs::write(d4.join("d5/deeper.bin"), vec![2u8; 50]).unwrap();
+
+        // 根目录一个 0 字节直接文件 + 一个全空子树目录
+        fs::write(root.0.join("zero.dat"), b"").unwrap();
+        fs::create_dir_all(root.0.join("empty_tree/child")).unwrap();
+
+        let (index, total, files_total) = build_index(&root.0, None, None, None).expect("not cancelled");
+        assert_eq!(total, 150);
+        assert_eq!(files_total, 3);
+
+        let tree = build_tree(&index, &root.0, 0);
+        assert_eq!(tree.size, 150);
+        // 0 字节直接文件保留为子节点；空目录树不占子节点
+        assert!(tree.children.iter().any(|c| c.name == "zero.dat" && c.size == 0));
+        assert!(!tree.children.iter().any(|c| c.name == "empty_tree"));
+
+        let d4_node = find_node(&tree, "d4").expect("d4 in tree");
+        assert_eq!(d4_node.size, 150);
+        assert!(d4_node.children.is_empty(), "MAX_DEPTH 层不展开子项");
+        assert!(d4_node.has_children, "只含文件的 MAX_DEPTH 目录仍须可下钻");
+
+        // 模拟钻入 d4（scan_dir 视角）：单独以 d4 为根构建时 depth 从 0 起算，直接文件作为叶子出现
+        let (sub_idx, _, sub_files) = build_index(&d4, None, None, None).expect("subdir scan");
+        assert_eq!(sub_files, 2);
+        let sub_tree = build_tree(&sub_idx, &d4, 0);
+        assert_eq!(sub_tree.size, 150);
+        assert!(sub_tree.children.iter().any(|c| c.name == "deep.bin" && c.size == 100));
+        assert!(sub_tree.children.iter().any(|c| c.name == "d5"));
+        assert!(!sub_tree.children.iter().any(|c| c.name == "empty_child"));
+    }
+
+    #[test]
+    fn build_index_ignores_subtree_without_files() {
+        let root = make_temp_root("empty");
+        fs::create_dir_all(root.0.join("only_empty/a/b")).unwrap();
+        let (index, total, files_total) = build_index(&root.0, None, None, None).unwrap();
+        assert_eq!(total, 0);
+        assert_eq!(files_total, 0);
+        let tree = build_tree(&index, &root.0, 0);
+        assert_eq!(tree.size, 0);
+        assert!(!tree.has_children);
+        assert!(tree.children.is_empty());
+    }
+
+    #[test]
+    fn build_index_cancel_returns_none() {
+        let root = make_temp_root("cancel");
+        fs::create_dir_all(root.0.join("sub")).unwrap();
+        for i in 0..20 {
+            fs::write(root.0.join(format!("sub/f{i}.txt")), b"hello").unwrap();
+        }
+        let flag = AtomicBool::new(true);
+        assert!(build_index(&root.0, None, Some(&flag), None).is_none());
+
+        // 预置 false：正常完成（取消响应本身由遍历循环逐项检查保证）
+        flag.store(false, Ordering::Relaxed);
+        assert!(build_index(&root.0, None, Some(&flag), None).is_some());
+    }
+
+    #[test]
+    fn subdir_scan_guard_handoff_cancels_previous_and_acquires_after_release() {
+        assert!(!cancel_subdir_scan(), "空闲时不应有可取消任务");
+        let (guard1, flag1) = SubdirScanGuard::acquire().expect("first guard");
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let res = SubdirScanGuard::acquire().map(|(g, f)| {
+                let flag2_cancelled = f.load(Ordering::Relaxed);
+                (g, flag2_cancelled)
+            });
+            let _ = tx.send(res.map(|(g, fresh)| {
+                drop(g); // 显式释放第二个守卫后再回执
+                fresh
+            }));
+        });
+
+        // 等第二个线程先标记 flag1 取消，再放掉 guard1 让位
+        let mut saw_cancel = false;
+        for _ in 0..100 {
+            if flag1.load(Ordering::Relaxed) {
+                saw_cancel = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(saw_cancel, "新任务应请求旧任务取消");
+        drop(guard1);
+
+        let got = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("handoff within timeout")
+            .expect("second guard acquires after first released");
+        assert!(!got, "新任务的取消标志必须是全新的 false");
+        handle.join().unwrap();
+        assert!(!cancel_subdir_scan(), "全部结束后恢复空闲");
+    }
 
     #[test]
     fn drive_root_judgement() {

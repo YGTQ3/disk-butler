@@ -124,12 +124,20 @@ async fn load_scan_cache(app: tauri::AppHandle, root: String) -> Option<ScanCach
         .flatten()
 }
 
-/// 按需下钻：扫描更深层目录（不推送进度，用于 TreeMap 展开下级）。
+/// 按需下钻：扫描更深层目录（独立 scan-dir-progress 进度事件、支持取消、单飞防并发重扫）。
 #[tauri::command]
-async fn scan_dir(path: String) -> Result<TreeNode, String> {
-    tauri::async_runtime::spawn_blocking(move || scan::scan(&path, None))
+async fn scan_dir(app: tauri::AppHandle, path: String) -> Result<TreeNode, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        scan::run_subdir_scan(&app, std::path::Path::new(&path))
+    })
         .await
         .map_err(|e| format!("扫描任务失败：{}", e))?
+}
+
+/// 取消正在进行的下钻深入统计（只读，幂等）。
+#[tauri::command]
+fn cancel_scan_dir() -> bool {
+    scan::cancel_subdir_scan()
 }
 
 /// 枚举白名单清理项及当前大小 + 磁盘空间水位（含磁盘扫描，后台线程执行）。
@@ -615,6 +623,7 @@ pub fn run() {
         load_large_files_cache,
         scan_drive,
         scan_dir,
+        cancel_scan_dir,
         load_scan_cache,
         list_cleanup_items,
         run_cleanup,
@@ -668,6 +677,7 @@ pub fn run() {
         load_large_files_cache,
         scan_drive,
         scan_dir,
+        cancel_scan_dir,
         load_scan_cache,
         list_cleanup_items,
         run_cleanup,

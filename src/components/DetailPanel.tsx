@@ -41,9 +41,9 @@ export default function DetailPanel({ node, rootSize }: Props) {
       <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
         <Info size={28} className="text-[var(--color-line)]" />
         <p className="text-sm leading-relaxed text-[var(--color-text-secondary)]">
-          把鼠标移到左边的方块上
+          点击左边的方块
           <br />
-          点击查看它的详细说明
+          查看它的详细说明
         </p>
       </div>
     );

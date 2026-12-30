@@ -17,6 +17,17 @@ interface Props {
   embedded?: boolean;
 }
 
+/** 下钻入栈去重：目标路径已在当前路径（含根）时改为跳回该层，绝不追加重复层级——连点/双击在 React 函数式更新下也不会叠出重复面包屑。 */
+function stackAfterDrill(rootPath: string | undefined, stack: TreeNode[], target: TreeNode): TreeNode[] {
+  if (!rootPath) return stack;
+  if (target.path === rootPath) return stack.length === 0 ? stack : [];
+  const idx = stack.findIndex((n) => n.path === target.path);
+  if (idx >= 0) {
+    return idx + 1 === stack.length ? stack : stack.slice(0, idx + 1);
+  }
+  return [...stack, target];
+}
+
 export default function DiskInsight({ active = true, embedded = false }: Props) {
   const [drives, setDrives] = useState<DriveInfo[]>([]);
   const [selected, setSelected] = useState<string>("");
@@ -36,15 +47,39 @@ export default function DiskInsight({ active = true, embedded = false }: Props) 
   const [svcMissing, setSvcMissing] = useState(false);
   const [repairing, setRepairing] = useState(false);
   const [repairMsg, setRepairMsg] = useState<string>("");
+  /** 下钻深层剪枝目录的按需统计态（与整盘扫描 phase 隔离） */
+  const [drilling, setDrilling] = useState<{ name: string; path: string } | null>(null);
+  const [drillProgress, setDrillProgress] = useState<{ files: number; bytes: number } | null>(null);
+  const [drillElapsed, setDrillElapsed] = useState(0);
+  const [drillError, setDrillError] = useState<string>("");
 
   const mapAreaRef = useRef<HTMLDivElement>(null);
   const [mapSize, setMapSize] = useState({ w: 640, h: 420 });
+  /** 请求序号：取消/跳转/切盘/重扫时递增，用来丢弃迟到的 scan_dir 响应 */
+  const drillSeqRef = useRef(0);
+  /** 同步互斥标记：连点发生在 React 重渲染前也能立刻拦住 */
+  const drillingRef = useRef(false);
+
+  /** 作废正在等待的下钻响应并复位加载态；stopBackend 时通知后端取消遍历 */
+  function resetDrill(stopBackend = true) {
+    const wasDrilling = drillingRef.current;
+    drillSeqRef.current += 1;
+    drillingRef.current = false;
+    setDrilling(null);
+    setDrillProgress(null);
+    setDrillElapsed(0);
+    if (wasDrilling && stopBackend) {
+      void invoke("cancel_scan_dir").catch(() => {});
+    }
+  }
 
   /** 尝试加载某盘的本地缓存；命中则直接展示（不自动重扫，更新由用户手动触发） */
   async function tryLoadCache(mount: string): Promise<boolean> {
     try {
       const cache = await invoke<ScanCache | null>("load_scan_cache", { root: mount });
       if (!cache) return false;
+      resetDrill(true);
+      setDrillError("");
       setRoot(cache.tree);
       setScannedDrive(cache.root);
       setScannedAt(cache.scannedAt);
@@ -110,6 +145,42 @@ export default function DiskInsight({ active = true, embedded = false }: Props) 
       .catch(() => {});
   }, []);
 
+  // 下钻深入统计的独立进度事件（只在下钻进行中接收，避免与整盘扫描进度串扰）
+  useEffect(() => {
+    const un = listen<{ filesScanned: number; bytesScanned: number }>("scan-dir-progress", (e) => {
+      if (drillingRef.current) {
+        setDrillProgress({ files: e.payload.filesScanned, bytes: e.payload.bytesScanned });
+      }
+    });
+    return () => {
+      un.then((f) => f());
+    };
+  }, []);
+
+  // 下钻统计已用时心跳（只展示真实经过秒数，不造假百分比）
+  useEffect(() => {
+    if (!drilling) return;
+    const timer = window.setInterval(() => setDrillElapsed((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, [drilling]);
+
+  // 离开磁盘透视页（切到其他一级导航）时中止在途下钻统计，释放 CPU/IO
+  useEffect(() => {
+    if (!active) resetDrill(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active]);
+
+  // 组件卸载兜底取消
+  useEffect(() => {
+    return () => {
+      if (drillingRef.current) {
+        drillSeqRef.current += 1;
+        drillingRef.current = false;
+        void invoke("cancel_scan_dir").catch(() => {});
+      }
+    };
+  }, []);
+
   // 测量 TreeMap 可用区域（页面重新可见时也重测，避免隐藏期间窗口缩放导致尺寸归零）
   useLayoutEffect(() => {
     if (phase !== "done" || !active) return;
@@ -137,6 +208,8 @@ export default function DiskInsight({ active = true, embedded = false }: Props) 
 
   async function startScan() {
     if (!selected) return;
+    resetDrill(true);
+    setDrillError("");
     const target = selected; // 锁定本次扫描目标，避免扫描中切换下拉框干扰
     setPhase("scanning");
     setProgress(null);
@@ -179,8 +252,13 @@ export default function DiskInsight({ active = true, embedded = false }: Props) 
     if (phase === "scanning") return; // 扫描中下拉框已禁用，双重保险
     setSelected(mount);
     if (mount === scannedDrive && root) return; // 当前结果就是这个盘，不动
+    resetDrill(true);
+    setDrillError("");
     const hit = await tryLoadCache(mount);
     if (!hit) {
+      // 等待缓存期间用户可能已在旧树上点了下钻：一并取消在途下钻，防止迟到结果写进已清空的新盘栈
+      resetDrill(true);
+      setDrillError("");
       // 这个盘没有任何结果：清空视图，显示空状态
       setRoot(null);
       setScannedDrive("");
@@ -193,17 +271,52 @@ export default function DiskInsight({ active = true, embedded = false }: Props) 
   }
 
   function drill(node: TreeNode) {
+    if (!node.isDir || node.path.endsWith("::__others__")) return;
+    // 下钻统计进行中忽略图块点击（遮罩层也会拦截，这里双保险）
+    if (drillingRef.current) return;
+    setDrillError("");
+    setSelectedNode(null);
+
     // 若下钻目标层级已被剪枝（无 children 但 hasChildren），按需二次扫描
     if ((!node.children || node.children.length === 0) && node.hasChildren) {
+      const seq = ++drillSeqRef.current;
+      drillingRef.current = true;
+      setDrilling({ name: node.name, path: node.path });
+      setDrillProgress(null);
+      setDrillElapsed(0);
       invoke<TreeNode>("scan_dir", { path: node.path })
-        .then((sub) => setStack((s) => [...s, sub]))
-        .catch((e) => setError(String(e)));
+        .then((sub) => {
+          if (seq !== drillSeqRef.current) return; // 已被取消/跳转/切盘，丢弃迟到响应
+          drillingRef.current = false;
+          setDrilling(null);
+          setDrillProgress(null);
+          setStack((s) => stackAfterDrill(root?.path, s, sub));
+        })
+        .catch((e) => {
+          const msg = String(e);
+          // 主动取消或已失效请求一律静默，不弹错误提示条（即使迟到取消 IPC 撞上新任务也属取消语义）
+          if (seq !== drillSeqRef.current || msg.includes("已取消")) {
+            if (seq === drillSeqRef.current) {
+              drillingRef.current = false;
+              setDrilling(null);
+              setDrillProgress(null);
+            }
+            return;
+          }
+          drillingRef.current = false;
+          setDrilling(null);
+          setDrillProgress(null);
+          // 不覆盖整页 error：保留下钻前的目录视图，只给可关闭提示
+          setDrillError(msg);
+        });
     } else {
-      setStack((s) => [...s, node]);
+      setStack((s) => stackAfterDrill(root?.path, s, node));
     }
   }
 
   function jumpTo(index: number) {
+    resetDrill(true);
+    setDrillError("");
     // index = -1 表示回到根
     if (index < 0) setStack([]);
     else setStack((s) => s.slice(0, index + 1));
@@ -379,7 +492,7 @@ export default function DiskInsight({ active = true, embedded = false }: Props) 
               {/* 面包屑（盘符标签跟扫描结果走）+ 扫描时间标注 */}
               <div className="mb-4 flex flex-wrap items-center gap-1 text-sm">
                 {crumbs.map((c, i) => (
-                  <div key={c.path} className="flex items-center gap-1">
+                  <div key={`${c.path}#${i}`} className="flex items-center gap-1">
                     {i > 0 && <ChevronRight size={14} className="text-[var(--color-text-secondary)]" />}
                     <button
                       onClick={() => jumpTo(i - 1)}
@@ -405,6 +518,20 @@ export default function DiskInsight({ active = true, embedded = false }: Props) 
                 )}
               </div>
 
+              {drillError && (
+                <div className="mb-3 flex items-center justify-between gap-3 rounded-xl border border-[var(--color-caution)] bg-[var(--color-surface)] px-4 py-2.5 text-sm shadow-[var(--shadow-card)]">
+                  <span className="text-[var(--color-text-secondary)]">
+                    深入统计未完成：{drillError}（当前显示内容未受影响，可重新点击目录重试）
+                  </span>
+                  <button
+                    onClick={() => setDrillError("")}
+                    className="shrink-0 rounded-lg px-2 py-1 text-xs text-[var(--color-text-secondary)] hover:bg-[var(--color-bg)]"
+                  >
+                    知道了
+                  </button>
+                </div>
+              )}
+
               {/* TreeMap 画布 */}
               <div ref={mapAreaRef} className="relative flex-1 overflow-hidden">
                 <TreeMap
@@ -415,6 +542,31 @@ export default function DiskInsight({ active = true, embedded = false }: Props) 
                   onDrill={drill}
                   onSelect={setSelectedNode}
                 />
+                {drilling && (
+                  <div className="absolute inset-0 z-30 flex items-center justify-center bg-[var(--color-surface)]/85 backdrop-blur-[1px]">
+                    <div className="flex max-w-sm flex-col items-center gap-3 rounded-2xl bg-[var(--color-surface)] px-6 py-5 text-center shadow-[var(--shadow-card)]">
+                      <Loader2 size={30} className="animate-spin text-[var(--color-primary)]" />
+                      <div className="max-w-full break-all text-base font-medium">
+                        正在统计「{drilling.name}」
+                      </div>
+                      <div className="text-xs leading-relaxed text-[var(--color-text-secondary)]">
+                        {drillProgress
+                          ? `已检查 ${formatCount(drillProgress.files)} 个文件 · ${formatBytes(drillProgress.bytes)}`
+                          : "正在读取目录…"}
+                        {` · 已用时 ${drillElapsed} 秒`}
+                      </div>
+                      <div className="text-xs text-[var(--color-text-secondary)]">
+                        文件夹较大时需要一点时间；也可点上方面包屑直接返回
+                      </div>
+                      <button
+                        onClick={() => resetDrill(true)}
+                        className="mt-1 rounded-xl border border-[var(--color-line)] bg-[var(--color-bg)] px-4 py-2 text-sm font-medium text-[var(--color-text-main)] transition-colors hover:bg-[var(--color-surface)]"
+                      >
+                        取消统计
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
